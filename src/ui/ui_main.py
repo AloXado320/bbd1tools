@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+import os
+import traceback
+from Qt import QtCore, QtGui, QtWidgets
+
+from parser import read_archive_bytes, write_archive_bytes
+from src.bbd1_codec import BBD1_ARCHIVE_CANDIDATES
+from src.jar_io import JarSession
+from src.sprite_loader import BBD1Sprite
+from src.ui.ui_archive import ArchiveManagerTab
+from src.ui.ui_blocks import BlocksBrowserTab
+from src.ui.ui_images import RootImagesTab
+from src.ui.ui_level import LevelEditorTab
+from src.ui.ui_sprites import SpriteViewerTab
+from src.ui.ui_strings import StringsEditorTab
+
+QAction = getattr(QtGui, "QAction", None) or QtWidgets.QAction
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    """Block Breaker Deluxe 1 - Modding Studio (bbd1tools)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Block Breaker Deluxe - Modding Studio (bbd1tools)")
+        self.setMinimumSize(800, 600)
+        self.resize(900, 640)
+        self.setAcceptDrops(True)
+
+        self.jar_session: JarSession | None = None
+        self.archive_buffers: dict[str, list[bytes]] = {}
+        self.dirty: bool = False
+
+        self._build_menu()
+        self._build_ui()
+
+    def _build_menu(self) -> None:
+        menu_bar = self.menuBar()
+
+        file_menu = menu_bar.addMenu("&File")
+        open_act = QAction("&Open JAR...", self)
+        open_act.setShortcut("Ctrl+O")
+        open_act.triggered.connect(self.action_open_jar)
+        file_menu.addAction(open_act)
+
+        save_act = QAction("&Save JAR As...", self)
+        save_act.setShortcut("Ctrl+S")
+        save_act.triggered.connect(self.action_save_jar)
+        file_menu.addAction(save_act)
+
+        file_menu.addSeparator()
+        exit_act = QAction("E&xit", self)
+        exit_act.triggered.connect(self.close)
+        file_menu.addAction(exit_act)
+
+        edit_menu = menu_bar.addMenu("&Edit")
+        self.undo_act = QAction("&Undo", self)
+        self.undo_act.setShortcut("Ctrl+Z")
+        self.undo_act.setEnabled(False)
+        edit_menu.addAction(self.undo_act)
+
+        self.redo_act = QAction("&Redo", self)
+        self.redo_act.setShortcuts([
+            QtGui.QKeySequence("Ctrl+Y"),
+            QtGui.QKeySequence("Ctrl+Shift+Z"),
+        ])
+        self.redo_act.setEnabled(False)
+        edit_menu.addAction(self.redo_act)
+
+        self.tools_menu = menu_bar.addMenu("&Tools")
+
+    def _build_ui(self) -> None:
+        self.tabs = QtWidgets.QTabWidget()
+        self.setCentralWidget(self.tabs)
+
+        self.level_tab = LevelEditorTab()
+        self.level_tab.modified.connect(self._on_modified)
+        self.level_tab.status_message.connect(self.statusBar().showMessage)
+        self.level_tab.undo_state_changed.connect(self._sync_undo_actions)
+        self.undo_act.triggered.connect(self.level_tab.action_undo)
+        self.redo_act.triggered.connect(self.level_tab.action_redo)
+        self.tabs.addTab(self.level_tab, "Levels")
+
+        self.blocks_tab = BlocksBrowserTab()
+        self.blocks_tab.open_sprite_requested.connect(self._jump_to_sprite)
+        self.blocks_tab.sprite_modified.connect(self._on_sprite_modified)
+        self.blocks_tab.status_message.connect(self.statusBar().showMessage)
+        self.tabs.addTab(self.blocks_tab, "Blocks")
+
+        self.sprite_tab = SpriteViewerTab()
+        self.sprite_tab.sprite_modified.connect(self._on_sprite_modified)
+        self.sprite_tab.status_message.connect(self.statusBar().showMessage)
+        self.tabs.addTab(self.sprite_tab, "Sprites")
+
+        self.images_tab = RootImagesTab()
+        self.images_tab.image_modified.connect(self._on_image_replaced)
+        self.images_tab.status_message.connect(self.statusBar().showMessage)
+        self.tabs.addTab(self.images_tab, "Images")
+
+        self.string_tab = StringsEditorTab()
+        self.string_tab.modified.connect(self._on_modified)
+        self.string_tab.status_message.connect(self.statusBar().showMessage)
+        self.tabs.addTab(self.string_tab, "Strings")
+
+        self.archive_tab = ArchiveManagerTab()
+        self.archive_tab.modified.connect(self._on_modified)
+        self.archive_tab.archive_entry_replaced.connect(self._on_archive_replaced)
+        self.archive_tab.status_message.connect(self.statusBar().showMessage)
+        self.tabs.addTab(self.archive_tab, "Archives")
+
+        self.statusBar().showMessage("Ready. Use File -> Open JAR... or drag & drop a .jar file here.")
+
+    def _sync_undo_actions(self, can_undo: bool, can_redo: bool) -> None:
+        self.undo_act.setEnabled(can_undo)
+        self.redo_act.setEnabled(can_redo)
+
+    def _on_modified(self, *_) -> None:
+        self.dirty = True
+        if self.jar_session is not None:
+            self.setWindowTitle(f"bbd1tools - {os.path.basename(self.jar_session.jar_path)} *")
+
+    def _on_image_replaced(self, jar_name: str) -> None:
+        self._on_modified()
+        if jar_name.lstrip("/").lower().startswith("bg0"):
+            self._reload_level_visuals()
+
+    def _jump_to_sprite(self, archive: str, entry_idx: int, mode: str, item_idx: int) -> None:
+        self.tabs.setCurrentWidget(self.sprite_tab)
+        a_idx = self.sprite_tab.archive_combo.findText(archive)
+        if a_idx >= 0:
+            self.sprite_tab.archive_combo.setCurrentIndex(a_idx)
+        for i in range(self.sprite_tab.entry_combo.count()):
+            if int(self.sprite_tab.entry_combo.itemData(i)) == entry_idx:
+                self.sprite_tab.entry_combo.setCurrentIndex(i)
+                break
+        m_idx = self.sprite_tab.mode_combo.findText(mode)
+        if m_idx >= 0:
+            self.sprite_tab.mode_combo.setCurrentIndex(m_idx)
+        if 0 <= item_idx < self.sprite_tab.item_list.count():
+            self.sprite_tab.item_list.setCurrentRow(item_idx)
+
+    def _on_sprite_modified(self, archive: str, entry_idx: int, raw_bytes: bytes) -> None:
+        payloads = self.archive_buffers.get(archive)
+        if payloads is not None and 0 <= entry_idx < len(payloads):
+            payloads[entry_idx] = raw_bytes
+            self._on_modified()
+            if archive.lower() in ("/si", "/smg"):
+                self._reload_level_visuals()
+
+    def _on_archive_replaced(self, archive_name: str, _entry_idx: int) -> None:
+        if archive_name.lower() in ("/l", "/si", "/smg"):
+            self._reload_level_visuals()
+        if archive_name.lower() in ("/s", "/d1"):
+            self._reload_strings()
+        self.sprite_tab.load_archives(self.archive_buffers)
+
+    def _extract_dropped_jar(self, mime_data) -> str | None:
+        if mime_data is None or not mime_data.hasUrls():
+            return None
+        for url in mime_data.urls():
+            if url.isLocalFile():
+                path = url.toLocalFile()
+                if path.lower().endswith(".jar") and os.path.isfile(path):
+                    return path
+        return None
+
+    def dragEnterEvent(self, event) -> None:
+        if self._extract_dropped_jar(event.mimeData()) is not None:
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        jar_path = self._extract_dropped_jar(event.mimeData())
+        if jar_path is not None:
+            event.acceptProposedAction()
+            self.load_jar_path(jar_path)
+        else:
+            event.ignore()
+
+    def action_open_jar(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Open Block Breaker Deluxe JAR", "", "JAR Archives (*.jar);;All Files (*)"
+        )
+        if path:
+            self.load_jar_path(path)
+
+    def _discover_archives(self, session: JarSession) -> dict[str, list[bytes]]:
+        buffers: dict[str, list[bytes]] = {}
+        seen: set[str] = set()
+
+        for logical in BBD1_ARCHIVE_CANDIDATES:
+            actual = session.resolve_name(logical)
+            if actual is None:
+                continue
+            try:
+                buffers[logical] = read_archive_bytes(session.read_file(actual))
+                seen.add(actual)
+            except Exception:
+                continue
+
+        for name in session.list_files():
+            if name in seen or name.lower().endswith((".class", ".png", ".mf", ".sf", ".rsa", ".dsa")):
+                continue
+            raw = session.read_file(name)
+            if raw.startswith(b"\x89PNG"):
+                continue
+            try:
+                entries = read_archive_bytes(raw)
+                if entries:
+                    buffers["/" + name.lstrip("/")] = entries
+                    seen.add(name)
+            except Exception:
+                continue
+
+        return buffers
+
+    def _safe_load_sprite(self, archive: str, idx: int) -> BBD1Sprite | None:
+        payloads = self.archive_buffers.get(archive, [])
+        if 0 <= idx < len(payloads) and payloads[idx]:
+            try:
+                return BBD1Sprite(payloads[idx])
+            except Exception:
+                return None
+        return None
+
+    def _load_bg_images(self) -> dict[int, QtGui.QImage]:
+        bgs: dict[int, QtGui.QImage] = {}
+        if self.jar_session is None:
+            return bgs
+        for loc in range(6):
+            actual = self.jar_session.resolve_name(f"/bg0{loc + 1}")
+            if actual is None:
+                continue
+            img = QtGui.QImage.fromData(self.jar_session.read_file(actual), "PNG")
+            if not img.isNull():
+                bgs[loc] = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+        return bgs
+
+    def _reload_level_visuals(self) -> None:
+        l_entries = self.archive_buffers.get("/l", [])
+        brick_sp = self._safe_load_sprite("/si", 2)
+        bonus_sp = self._safe_load_sprite("/si", 12)
+        dice_sp = self._safe_load_sprite("/smg", 3)
+        suit_sp = self._safe_load_sprite("/smg", 4)
+        bgs = self._load_bg_images()
+        self.level_tab.load_data(l_entries, brick_sp, bonus_sp, dice_sp, suit_sp, bgs)
+        self.blocks_tab.load_data(brick_sp, dice_sp, suit_sp)
+
+    def _reload_strings(self) -> None:
+        s_entries = self.archive_buffers.get("/s", [])
+        d1_entries = self.archive_buffers.get("/d1", [])
+        fonts: dict[int, BBD1Sprite] = {}
+        for fid in (0, 1, 2):
+            sp = self._safe_load_sprite("/d1", fid)
+            if sp is not None:
+                fonts[fid] = sp
+        glyph_map = d1_entries[8] if len(d1_entries) > 8 and d1_entries[8] else None
+        self.string_tab.load_data(s_entries, fonts, glyph_map)
+
+    def load_jar_path(self, path: str) -> None:
+        try:
+            self.jar_session = JarSession(path)
+            self.archive_buffers = self._discover_archives(self.jar_session)
+            self.dirty = False
+
+            self.archive_tab.load_archives(self.archive_buffers)
+            self.images_tab.load_jar(self.jar_session)
+            self.sprite_tab.load_archives(self.archive_buffers)
+            self._reload_level_visuals()
+            self._reload_strings()
+
+            l_count = len(self.archive_buffers.get("/l", []))
+            self.setWindowTitle(f"bbd1tools - {os.path.basename(path)}")
+            self.statusBar().showMessage(
+                f"Loaded '{os.path.basename(path)}' ({len(self.archive_buffers)} archives, {l_count} levels)."
+            )
+        except Exception as exc:
+            tb = traceback.format_exc()
+            box = QtWidgets.QMessageBox(self)
+            box.setIcon(QtWidgets.QMessageBox.Critical)
+            box.setWindowTitle("Open JAR Error")
+            box.setText(str(exc))
+            box.setDetailedText(tb)
+            box.exec_() if hasattr(box, "exec_") else box.exec()
+
+    def action_save_jar(self) -> None:
+        if self.jar_session is None:
+            QtWidgets.QMessageBox.information(self, "No JAR Loaded", "Please open a .jar file first.")
+            return
+        out_path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save Modified JAR", self.jar_session.jar_path, "JAR Archives (*.jar)"
+        )
+        if not out_path:
+            return
+
+        for logical, payloads in self.archive_buffers.items():
+            self.jar_session.write_file(logical, write_archive_bytes(payloads))
+
+        self.jar_session.save_jar(out_path, strip_signatures=True)
+        self.dirty = False
+        self.setWindowTitle(f"bbd1tools - {os.path.basename(out_path)}")
+        self.statusBar().showMessage(f"Saved JAR to '{out_path}'.")
