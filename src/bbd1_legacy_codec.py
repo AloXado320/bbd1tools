@@ -1,0 +1,381 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+import struct
+from typing import Any
+
+from Qt import QtGui
+
+from src.bbd1_codec import BBD1BonusEntry, describe_level_index
+
+
+# ---------------------------------------------------------------------------
+# Brick, Bonus & Switch catalogs for BBD1 Legacy v1 (h_n80.java / g_n80.java)
+# ---------------------------------------------------------------------------
+
+LEGACY_BRICK_LABELS: dict[int, str] = {
+    0: "Empty",
+    1: "Normal Brick (1 HP)",
+    2: "Armored Brick (2 HP)",
+    3: "Bomb / Explosive Brick (3x3)",
+    4: "Indestructible / Metal (25 hits)",
+    6: "Damaged Armored (1 HP)",
+    9: "Bonus / Cyan Brick (1 HP)",
+    11: "Damaged Heavy Armored (1 HP)",
+    12: "Directional Brick (Left)",
+    13: "Directional Brick (Right)",
+    14: "Directional Brick (Top)",
+    15: "Directional Brick (Bottom)",
+    16: "Teleport / Respawn Brick",
+    17: "Regenerating Brick",
+    18: "Linked / Electric Brick (Off)",
+    19: "Linked / Electric Brick (On)",
+    20: "Switch #1 (triggers 30..38)",
+    21: "Switch #2 (triggers 40..48)",
+    22: "Switch #3 (triggers 50..58)",
+    23: "Heavy Armored Brick (3 HP)",
+    24: "Boss Row Switch",
+    25: "Slot Brick #1 (Cycling)",
+    26: "Slot Brick #2 (Cycling)",
+    27: "Slot Brick #3 (Jackpot)",
+    28: "VS Multiball Brick",
+    29: "VS Paddle Swap Brick",
+}
+
+LEGACY_BONUS_LABELS: dict[int, str] = {
+    0: "None",
+    1: "Extra Life (1-UP)",
+    2: "Speed Up",
+    3: "Slow Down",
+    4: "Magnet / Catch",
+    5: "Shrink Paddle",
+    6: "Multi-Ball (+2)",
+    7: "Expand Paddle",
+    8: "Fireball / Power Ball",
+    9: "Gravity / Bomb Ball",
+    10: "Bottom Shield",
+    11: "Ghost / Blink Paddle",
+    12: "Cash (+500)",
+    13: "Super Ball (Through)",
+    14: "Laser",
+    20: "Random Bonus (1..13)",
+    21: "Special Flag (Respawn Speed)",
+    29: "Collectible Gift (+1500)",
+}
+
+LEGACY_SWITCH_TARGET_NAMES: tuple[str, ...] = (
+    "Normal (1)",
+    "Armored (2)",
+    "Heavy (23)",
+    "Bomb (3)",
+    "Dir-L (12)",
+    "Dir-R (13)",
+    "Dir-T (14)",
+    "Dir-B (15)",
+    "Clear (0)",
+)
+
+LEGACY_SWITCH_SPAWN_BRICKS: tuple[int, ...] = (1, 2, 23, 3, 12, 13, 14, 15, 0)
+LEGACY_SWITCH_BONUS_DROPS: tuple[tuple[int, str], ...] = (
+    (14, "Laser"),
+    (13, "Super Ball"),
+    (8, "Fireball"),
+    (6, "Multi-Ball"),
+)
+
+
+def legacy_brick_frame_index(brick_id: int) -> int:
+    """Map BBD1 Legacy brick ID to its /sprite_bricks.bsprite frame index (h_n80.java)."""
+    if brick_id <= 0:
+        return -1
+    if brick_id in (20, 21, 22, 24):
+        return 9   # n5 = 10 -> frame 9
+    if brick_id == 23:
+        return 1   # n5 = 2 -> frame 1
+    if brick_id in (25, 26, 27):
+        return brick_id - 6  # n5 = brick_id - 5 -> frame (n5 - 1)
+    if brick_id in (28, 29):
+        return 8   # n5 = 9 -> frame 8
+    return brick_id - 1
+
+
+def legacy_switch_palette_entries(switch_idx: int) -> list[tuple[int, str, int, int]]:
+    """Return [(bonus_id, label, preview_brick_id, preview_bonus_id)] for switch 0..2."""
+    base_brick = 30 + 10 * switch_idx
+    base_bonus = 60 + 10 * switch_idx
+    entries: list[tuple[int, str, int, int]] = [(0, "None (Erase Trigger)", -1, 0)]
+    for offset, target_brick in enumerate(LEGACY_SWITCH_SPAWN_BRICKS):
+        label = f"Spawn {LEGACY_SWITCH_TARGET_NAMES[offset]}" if target_brick > 0 else "Clear / Remove Brick"
+        entries.append((base_brick + offset, label, target_brick, 0))
+    for offset, (drop_id, drop_name) in enumerate(LEGACY_SWITCH_BONUS_DROPS):
+        entries.append((base_bonus + offset, f"Spawn Bonus ({drop_name})", 9, drop_id))
+    return entries
+
+
+def decode_legacy_switch_action(bonus_id: int, switch_idx: int) -> tuple[int, int] | None:
+    """If bonus_id belongs to legacy switch_idx (0..2), return (target_brick_id, spawned_bonus_id)."""
+    base_brick = 30 + 10 * switch_idx
+    if base_brick <= bonus_id < base_brick + 9:
+        return (LEGACY_SWITCH_SPAWN_BRICKS[bonus_id - base_brick], 0)
+    base_bonus = 60 + 10 * switch_idx
+    if base_bonus <= bonus_id < base_bonus + 4:
+        return (9, LEGACY_SWITCH_BONUS_DROPS[bonus_id - base_bonus][0])
+    return None
+
+
+def describe_legacy_bonus_id(bonus_id: int) -> str:
+    if bonus_id in LEGACY_BONUS_LABELS:
+        return LEGACY_BONUS_LABELS[bonus_id]
+    if 30 <= bonus_id < 60:
+        sw = (bonus_id - 30) // 10 + 1
+        sub = (bonus_id - 30) % 10
+        if sub < len(LEGACY_SWITCH_TARGET_NAMES):
+            return f"Switch #{sw} -> {LEGACY_SWITCH_TARGET_NAMES[sub]}"
+    if 60 <= bonus_id < 90:
+        sw = (bonus_id - 60) // 10 + 1
+        sub = (bonus_id - 60) % 10
+        if sub < len(LEGACY_SWITCH_BONUS_DROPS):
+            drop_id, drop_name = LEGACY_SWITCH_BONUS_DROPS[sub]
+            return f"Switch #{sw} Bonus -> {drop_name} ({drop_id})"
+    return f"Bonus/Trigger #{bonus_id}"
+
+
+def classify_legacy_bonus_id(bonus_id: int) -> str:
+    if 1 <= bonus_id <= 20:
+        return "Power-Ups"
+    if bonus_id == 29:
+        return "Gifts"
+    if 30 <= bonus_id < 90:
+        return "Switches"
+    if bonus_id > 0:
+        return "Minigame / Flags"
+    return "None"
+
+
+# ---------------------------------------------------------------------------
+# /levels.dat container & level binary codec
+# ---------------------------------------------------------------------------
+
+def read_levels_dat(raw: bytes) -> list[bytes]:
+    """Parse /levels.dat (uint16 count + uint32[count] start offsets + payloads)."""
+    if len(raw) < 2:
+        raise ValueError("levels.dat too small.")
+    count = struct.unpack_from("<H", raw, 0)[0]
+    header_size = 2 + count * 4
+    if count == 0 or len(raw) < header_size:
+        raise ValueError(f"Invalid levels.dat header (count={count}, size={len(raw)}).")
+
+    offsets = struct.unpack_from(f"<{count}I", raw, 2)
+    entries: list[bytes] = []
+    for i in range(count):
+        start = header_size + offsets[i]
+        end = (header_size + offsets[i + 1]) if (i + 1 < count) else len(raw)
+        if start > len(raw) or end < start:
+            entries.append(b"")
+        else:
+            entries.append(raw[start:end])
+    return entries
+
+
+def write_levels_dat(entries: list[bytes]) -> bytes:
+    """Serialize level blobs back into /levels.dat format."""
+    count = len(entries)
+    offsets: list[int] = []
+    cur = 0
+    for blob in entries:
+        offsets.append(cur)
+        cur += len(blob)
+    out = bytearray(struct.pack("<H", count))
+    if count > 0:
+        out.extend(struct.pack(f"<{count}I", *offsets))
+    for blob in entries:
+        out.extend(blob)
+    return bytes(out)
+
+
+@dataclass
+class BBD1LegacyLevel:
+    """Decoded Block Breaker Deluxe 1 Legacy (v1) level from /levels.dat."""
+
+    width: int
+    height: int
+    bricks: list[list[int]]
+    bonuses: list[list[int]]
+    offset_x: int = 0
+    offset_y: int = 0
+    extra_byte: int = 0
+    extra_tail: bytes = b""
+
+    def clone(self) -> BBD1LegacyLevel:
+        return BBD1LegacyLevel(
+            width=self.width,
+            height=self.height,
+            bricks=[list(r) for r in self.bricks],
+            bonuses=[list(r) for r in self.bonuses],
+            offset_x=self.offset_x,
+            offset_y=self.offset_y,
+            extra_byte=self.extra_byte,
+            extra_tail=self.extra_tail,
+        )
+
+    def to_bytes(self) -> bytes:
+        out = bytearray([
+            self.offset_x & 0xFF,
+            self.offset_y & 0xFF,
+            self.width & 0xFF,
+            self.height & 0xFF,
+            self.extra_byte & 0xFF,
+        ])
+        for y in range(self.height):
+            for x in range(self.width):
+                out.append(self.bricks[y][x] & 0xFF)
+        for y in range(self.height):
+            for x in range(self.width):
+                out.append(self.bonuses[y][x] & 0xFF)
+        if self.extra_tail:
+            out.extend(self.extra_tail)
+        return bytes(out)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "format": "bbd1_legacy_level",
+            "offset_x": self.offset_x,
+            "offset_y": self.offset_y,
+            "width": self.width,
+            "height": self.height,
+            "extra_byte": self.extra_byte,
+            "bricks": [list(r) for r in self.bricks],
+            "bonuses": [list(r) for r in self.bonuses],
+            "extra_tail_hex": self.extra_tail.hex(),
+        }
+
+    @classmethod
+    def from_bytes(cls, raw: bytes) -> BBD1LegacyLevel:
+        if len(raw) < 5:
+            raise ValueError(f"Legacy level payload too small ({len(raw)} bytes).")
+        ox, oy, w, h, extra = raw[0], raw[1], raw[2], raw[3], raw[4]
+        plane = w * h
+        expected = 5 + plane * 2
+        if w == 0 or h == 0 or len(raw) < expected:
+            raise ValueError(f"Invalid legacy level size: {w}x{h} needs {expected} bytes, got {len(raw)}.")
+        b_raw = raw[5 : 5 + plane]
+        p_raw = raw[5 + plane : expected]
+        tail = raw[expected:]
+        bricks = [[b_raw[y * w + x] for x in range(w)] for y in range(h)]
+        bonuses = [[p_raw[y * w + x] for x in range(w)] for y in range(h)]
+        return cls(
+            width=w,
+            height=h,
+            bricks=bricks,
+            bonuses=bonuses,
+            offset_x=ox,
+            offset_y=oy,
+            extra_byte=extra,
+            extra_tail=tail,
+        )
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> BBD1LegacyLevel:
+        w = int(data["width"])
+        h = int(data["height"])
+        bricks = [[int(v) for v in row] for row in data["bricks"]]
+        bonuses = [[int(v) for v in row] for row in data["bonuses"]]
+        if len(bricks) != h or any(len(r) != w for r in bricks):
+            raise ValueError("Brick matrix dimensions do not match width/height.")
+        if len(bonuses) != h or any(len(r) != w for r in bonuses):
+            raise ValueError("Bonus matrix dimensions do not match width/height.")
+        return cls(
+            width=w,
+            height=h,
+            bricks=bricks,
+            bonuses=bonuses,
+            offset_x=int(data.get("offset_x", 0)),
+            offset_y=int(data.get("offset_y", 0)),
+            extra_byte=int(data.get("extra_byte", 0)),
+            extra_tail=bytes.fromhex(data.get("extra_tail_hex", "")),
+        )
+
+
+def list_legacy_level_bonuses(level: BBD1LegacyLevel) -> list[BBD1BonusEntry]:
+    entries: list[BBD1BonusEntry] = []
+    for y in range(level.height):
+        for x in range(level.width):
+            p_id = level.bonuses[y][x]
+            if p_id > 0:
+                entries.append(
+                    BBD1BonusEntry(
+                        col=x,
+                        row=y,
+                        brick_id=level.bricks[y][x],
+                        bonus_id=p_id,
+                        category=classify_legacy_bonus_id(p_id),
+                        description=describe_legacy_bonus_id(p_id),
+                    )
+                )
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# *.str string file codec (strings0.str, levels0.str, languages.str)
+# ---------------------------------------------------------------------------
+
+def parse_str_file(raw: bytes) -> list[bytes]:
+    """Parse a BBD1 Legacy .str file (uint16 count + repeated [uint16 len][bytes])."""
+    if len(raw) < 2:
+        return []
+    count = struct.unpack_from("<H", raw, 0)[0]
+    pos = 2
+    out: list[bytes] = []
+    for _ in range(count):
+        if pos + 2 > len(raw):
+            break
+        slen = struct.unpack_from("<H", raw, pos)[0]
+        pos += 2
+        out.append(raw[pos : pos + slen])
+        pos += slen
+    return out
+
+
+def build_str_file(entries: list[bytes]) -> bytes:
+    """Serialize string byte entries back into a BBD1 Legacy .str file."""
+    out = bytearray(struct.pack("<H", len(entries)))
+    for item in entries:
+        out.extend(struct.pack("<H", len(item)))
+        out.extend(item)
+    return bytes(out)
+
+
+def compose_legacy_bg(left_sp, right_sp) -> QtGui.QImage:
+    """Stitch /bg0X.bsprite (left strips) + /bg1X.bsprite (right strips) into one QImage."""
+    if left_sp is None:
+        return QtGui.QImage()
+    strips_l = [left_sp.render_module(i, 0) for i in range(left_sp.num_modules)]
+    strips_l = [img for img in strips_l if not img.isNull()]
+    if not strips_l:
+        return QtGui.QImage()
+
+    lw = max(img.width() for img in strips_l)
+    lh = sum(img.height() for img in strips_l)
+
+    strips_r = []
+    rw = 0
+    if right_sp is not None:
+        strips_r = [right_sp.render_module(i, 0) for i in range(right_sp.num_modules)]
+        strips_r = [img for img in strips_r if not img.isNull()]
+        if strips_r:
+            rw = max(img.width() for img in strips_r)
+
+    canvas = QtGui.QImage(lw + rw, lh, QtGui.QImage.Format_ARGB32)
+    canvas.fill(0xFF181B22)
+    p = QtGui.QPainter(canvas)
+    y = 0
+    for img in strips_l:
+        p.drawImage(0, y, img)
+        y += img.height()
+    if strips_r:
+        y = 0
+        for img in strips_r:
+            p.drawImage(lw, y, img)
+            y += img.height()
+    p.end()
+    return canvas

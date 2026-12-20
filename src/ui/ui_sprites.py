@@ -3,7 +3,7 @@ from __future__ import annotations
 from Qt import QtCore, QtGui, QtWidgets
 
 from src.bbd1_codec import BBD1_KNOWN_ALPHA_PAIRS
-from src.sprite_loader import BBD1Sprite
+from src.sprite_loader import BBD1LegacySprite, BBD1Sprite
 from src.ui.ui_archive import describe_archive_entry
 from src.ui.ui_images import ImagePreviewWidget
 
@@ -20,6 +20,8 @@ class SpriteViewerTab(QtWidgets.QWidget):
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._archive_buffers: dict[str, list[bytes]] = {}
+        self._is_legacy: bool = False
+        self._legacy_names: list[str] = []
         self._sprite: BBD1Sprite | None = None
         self._anim_step: int = 0
         self._anim_timer = QtCore.QTimer(self)
@@ -106,13 +108,20 @@ class SpriteViewerTab(QtWidgets.QWidget):
         splitter.setSizes([230, 550])
         layout.addWidget(splitter, 1)
 
-    def load_archives(self, buffers: dict[str, list[bytes]]) -> None:
+    def load_archives(
+        self,
+        buffers: dict[str, list[bytes]],
+        is_legacy: bool = False,
+        legacy_names: list[str] | None = None,
+    ) -> None:
         self._anim_timer.stop()
         self._archive_buffers = buffers
+        self._is_legacy = is_legacy
+        self._legacy_names = list(legacy_names or [])
         self.archive_combo.blockSignals(True)
         self.archive_combo.clear()
         for name in buffers.keys():
-            if name.lower() in SPRITE_ARCHIVES:
+            if (is_legacy and name == "/bsprite") or (not is_legacy and name.lower() in SPRITE_ARCHIVES):
                 self.archive_combo.addItem(name)
         self.archive_combo.blockSignals(False)
 
@@ -135,9 +144,12 @@ class SpriteViewerTab(QtWidgets.QWidget):
         for idx, blob in enumerate(payloads):
             if not blob or idx in alpha_targets:
                 continue
-            if logical == "d1" and idx in (7, 8):
+            if not self._is_legacy and logical == "d1" and idx in (7, 8):
                 continue
-            desc = describe_archive_entry(archive_name, idx, blob, ".bin")
+            if self._is_legacy and idx < len(self._legacy_names):
+                desc = self._legacy_names[idx]
+            else:
+                desc = describe_archive_entry(archive_name, idx, blob, ".bin")
             self.entry_combo.addItem(f"[{idx:02d}] {desc}", idx)
         self.entry_combo.blockSignals(False)
 
@@ -166,7 +178,10 @@ class SpriteViewerTab(QtWidgets.QWidget):
         )
 
         try:
-            sp = BBD1Sprite(payloads[entry_idx], alpha_map=alpha_blob)
+            if self._is_legacy:
+                sp = BBD1LegacySprite(payloads[entry_idx])
+            else:
+                sp = BBD1Sprite(payloads[entry_idx], alpha_map=alpha_blob)
         except Exception as exc:
             self.lbl_info.setText(f"Decode error: {exc}")
             self.item_list.clear()
@@ -202,7 +217,8 @@ class SpriteViewerTab(QtWidgets.QWidget):
         mode = self.mode_combo.currentText()
         if mode == "Frames":
             for i in range(sp.num_frames):
-                self.item_list.addItem(f"Frame {i:03d} ({sp.frame_nmod[i]} mods)")
+                nmods = sp.frame_nmod[i] if i < len(sp.frame_nmod) else 1
+                self.item_list.addItem(f"Frame {i:03d} ({nmods} mods)")
         elif mode == "Modules":
             for i in range(sp.num_modules):
                 self.item_list.addItem(f"Module {i:03d} ({sp.mod_w[i]}x{sp.mod_h[i]})")

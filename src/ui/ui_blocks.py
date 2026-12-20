@@ -3,6 +3,7 @@ from __future__ import annotations
 from Qt import QtCore, QtGui, QtWidgets
 
 from src.bbd1_codec import BRICK_H, BRICK_LABELS, BRICK_W
+from src.bbd1_legacy_codec import LEGACY_BRICK_LABELS, legacy_brick_frame_index
 from src.sprite_loader import BBD1Sprite
 
 
@@ -29,6 +30,7 @@ class BlockPalettePickerWidget(QtWidgets.QWidget):
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
+        self._is_legacy: bool = False
         self._colors: list[int] = []
         self._selected_idx: int = 0
         self._swatch_size: int = 22
@@ -339,15 +341,22 @@ class BlocksBrowserTab(QtWidgets.QWidget):
         brick_sprite: BBD1Sprite | None,
         dice_sprite: BBD1Sprite | None,
         suit_sprite: BBD1Sprite | None,
+        is_legacy: bool = False,
     ) -> None:
+        self._is_legacy = is_legacy
         self._brick_sprite = brick_sprite
         self._dice_sprite = dice_sprite
         self._suit_sprite = suit_sprite
+        self.left_box.setTitle("Blocks (/sprite_bricks.bsprite)" if is_legacy else "Blocks (/si[2] + /smg)")
         self._populate_block_list(select_block_id=self._selected_block_id)
 
     def _classify_and_target(
         self, block_id: int
     ) -> tuple[str, BBD1Sprite | None, tuple[str, int, str, int] | None, str]:
+        if self._is_legacy:
+            f_idx = legacy_brick_frame_index(block_id)
+            mode = "Animations" if (self._brick_sprite is not None and self._brick_sprite.num_anims > 0) else "Modules"
+            return "si2", self._brick_sprite, ("/bsprite", -1, mode, f_idx), f"/sprite_bricks.bsprite anim {f_idx}"
         if block_id == 24:
             return "minigame", self._dice_sprite, ("/smg", 3, "Frames", 0), "Dice halves (frames 0..5)"
         if block_id == 22:
@@ -359,6 +368,13 @@ class BlocksBrowserTab(QtWidgets.QWidget):
 
     def _render_block_image(self, block_id: int, pal_idx: int = 0) -> QtGui.QImage:
         if block_id <= 0:
+            return QtGui.QImage()
+        if self._is_legacy:
+            if self._brick_sprite is not None:
+                f_idx = legacy_brick_frame_index(block_id)
+                if 0 <= f_idx < self._brick_sprite.num_frames:
+                    img, _, _ = self._brick_sprite.render_frame(f_idx, pal_idx=pal_idx)
+                    return img
             return QtGui.QImage()
         if block_id == 24 and self._dice_sprite is not None:
             canvas = QtGui.QImage(BRICK_W, BRICK_H, QtGui.QImage.Format_ARGB32)
@@ -396,7 +412,8 @@ class BlocksBrowserTab(QtWidgets.QWidget):
         f_mode = str(self.filter_combo.currentData())
         selected_item: QtWidgets.QListWidgetItem | None = None
 
-        for bid, label in BRICK_LABELS.items():
+        catalog = LEGACY_BRICK_LABELS if self._is_legacy else BRICK_LABELS
+        for bid, label in catalog.items():
             if bid == 0:
                 continue
             kind, _sp, target, _note = self._classify_and_target(bid)

@@ -10,6 +10,7 @@ from src.bbd1_codec import (
     build_string_table,
     parse_string_table,
 )
+from src.bbd1_legacy_codec import build_str_file, parse_str_file
 from src.sprite_loader import BBD1Sprite
 from src.ui.ui_images import ImagePreviewWidget
 
@@ -151,6 +152,9 @@ class StringsEditorTab(QtWidgets.QWidget):
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._s_entries: list[bytes] = []
+        self._is_legacy: bool = False
+        self._legacy_str_files: dict[str, bytes] = {}
+        self._cur_str_name: str = ""
         self._fonts: dict[int, BBD1Sprite] = {}
         self._glyph_map: bytes | None = None
 
@@ -277,19 +281,40 @@ class StringsEditorTab(QtWidgets.QWidget):
         s_entries: list[bytes],
         fonts: dict[int, BBD1Sprite],
         glyph_map: bytes | None,
+        is_legacy: bool = False,
+        legacy_str_files: dict[str, bytes] | None = None,
     ) -> None:
         self._s_entries = s_entries
+        self._is_legacy = is_legacy
+        self._legacy_str_files = legacy_str_files if legacy_str_files is not None else {}
+        self._cur_str_name = ""
         self._fonts = fonts
         self._glyph_map = glyph_map
 
         self.lang_combo.blockSignals(True)
         self.lang_combo.clear()
-        num_langs = len(s_entries) // 2
-        for lang in range(num_langs):
-            if s_entries[lang * 2]:
-                name = BBD1_LANGUAGE_NAMES.get(lang, f"Language {lang}")
-                self.lang_combo.addItem(f"{lang}: {name}", lang)
+        if is_legacy:
+            for fname in sorted(self._legacy_str_files.keys()):
+                self.lang_combo.addItem(fname, fname)
+        else:
+            num_langs = len(s_entries) // 2
+            for lang in range(num_langs):
+                if s_entries[lang * 2]:
+                    name = BBD1_LANGUAGE_NAMES.get(lang, f"Language {lang}")
+                    self.lang_combo.addItem(f"{lang}: {name}", lang)
         self.lang_combo.blockSignals(False)
+
+        self.font_combo.blockSignals(True)
+        self.font_combo.clear()
+        if is_legacy:
+            self.font_combo.addItem("font1.bsprite (Small)", 1)
+            self.font_combo.addItem("font5.bsprite (Large)", 2)
+            self.font_combo.addItem("font_i.bsprite (HUD)", 0)
+        else:
+            self.font_combo.addItem("d1[1] Small / Body", 1)
+            self.font_combo.addItem("d1[2] Large / Title", 2)
+            self.font_combo.addItem("d1[0] HUD / Digits", 0)
+        self.font_combo.blockSignals(False)
 
         self._on_font_changed()
         if self.lang_combo.count() > 0:
@@ -309,11 +334,16 @@ class StringsEditorTab(QtWidgets.QWidget):
             self._show_row(-1)
             return
 
-        lang = int(self.lang_combo.itemData(combo_idx))
-        self._cur_lang = lang
-        text_blob = self._s_entries[lang * 2]
-        off_blob = self._s_entries[lang * 2 + 1] if (lang * 2 + 1) < len(self._s_entries) else None
-        self._strings = parse_string_table(text_blob, off_blob)
+        if self._is_legacy:
+            self._cur_str_name = str(self.lang_combo.itemData(combo_idx))
+            self._cur_lang = combo_idx
+            self._strings = parse_str_file(self._legacy_str_files.get(self._cur_str_name, b""))
+        else:
+            lang = int(self.lang_combo.itemData(combo_idx))
+            self._cur_lang = lang
+            text_blob = self._s_entries[lang * 2]
+            off_blob = self._s_entries[lang * 2 + 1] if (lang * 2 + 1) < len(self._s_entries) else None
+            self._strings = parse_string_table(text_blob, off_blob)
 
         self._model.set_strings(self._strings, self.filter_edit.text())
         if self._model.rowCount() > 0:
@@ -365,9 +395,12 @@ class StringsEditorTab(QtWidgets.QWidget):
         self._model.notify_string_updated(self._cur_view_row, real_idx)
 
         try:
-            text_blob, off_blob = build_string_table(self._strings)
-            self._s_entries[self._cur_lang * 2] = text_blob
-            self._s_entries[self._cur_lang * 2 + 1] = off_blob
+            if self._is_legacy:
+                self._legacy_str_files[self._cur_str_name] = build_str_file(self._strings)
+            else:
+                text_blob, off_blob = build_string_table(self._strings)
+                self._s_entries[self._cur_lang * 2] = text_blob
+                self._s_entries[self._cur_lang * 2 + 1] = off_blob
             self.modified.emit()
         except Exception as exc:
             self.status_message.emit(f"String table error: {exc}")
@@ -432,9 +465,12 @@ class StringsEditorTab(QtWidgets.QWidget):
             if not isinstance(items, list):
                 raise ValueError("JSON must be an array of strings.")
             new_list = [editable_to_bytes(str(s)) for s in items]
-            text_blob, off_blob = build_string_table(new_list)
-            self._s_entries[self._cur_lang * 2] = text_blob
-            self._s_entries[self._cur_lang * 2 + 1] = off_blob
+            if self._is_legacy:
+                self._legacy_str_files[self._cur_str_name] = build_str_file(new_list)
+            else:
+                text_blob, off_blob = build_string_table(new_list)
+                self._s_entries[self._cur_lang * 2] = text_blob
+                self._s_entries[self._cur_lang * 2 + 1] = off_blob
             self._on_lang_changed(self.lang_combo.currentIndex())
             self.modified.emit()
             self.status_message.emit(f"Imported {len(new_list)} strings into language {self._cur_lang}.")

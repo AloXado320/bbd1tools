@@ -22,6 +22,16 @@ from src.bbd1_codec import (
     location_for_level,
     switch_palette_entries,
 )
+from src.bbd1_legacy_codec import (
+    BBD1LegacyLevel,
+    LEGACY_BONUS_LABELS,
+    LEGACY_BRICK_LABELS,
+    decode_legacy_switch_action,
+    describe_legacy_bonus_id,
+    legacy_brick_frame_index,
+    legacy_switch_palette_entries,
+    list_legacy_level_bonuses,
+)
 from src.sprite_loader import BBD1Sprite
 
 
@@ -66,9 +76,11 @@ class BonusEditorDialog(QtWidgets.QDialog):
         row: int = 0,
         bonus_id: int = 1,
         is_new: bool = True,
+        is_legacy: bool = False,
         parent: QtWidgets.QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._is_legacy = is_legacy
         self.setWindowTitle("Add Bonus / Trigger" if is_new else "Edit Bonus / Trigger")
         self.setModal(True)
         self.setMinimumWidth(300)
@@ -87,8 +99,9 @@ class BonusEditorDialog(QtWidgets.QDialog):
         self.row_spin.setValue(max(0, min(row, max(0, height - 1))))
         form.addRow("Row (Y):", self.row_spin)
 
+        labels = LEGACY_BONUS_LABELS if is_legacy else BONUS_LABELS
         self.preset_combo = QtWidgets.QComboBox()
-        for bid, label in BONUS_LABELS.items():
+        for bid, label in labels.items():
             if bid > 0:
                 self.preset_combo.addItem(f"{bid:02d} - {label}", bid)
         self.preset_combo.currentIndexChanged.connect(self._on_preset_changed)
@@ -102,7 +115,8 @@ class BonusEditorDialog(QtWidgets.QDialog):
 
         lay.addLayout(form)
 
-        self.lbl_desc = QtWidgets.QLabel(describe_bonus_id(self.id_spin.value()))
+        desc_fn = describe_legacy_bonus_id if is_legacy else describe_bonus_id
+        self.lbl_desc = QtWidgets.QLabel(desc_fn(self.id_spin.value()))
         self.lbl_desc.setWordWrap(True)
         lay.addWidget(self.lbl_desc)
 
@@ -128,7 +142,8 @@ class BonusEditorDialog(QtWidgets.QDialog):
 
     def _on_id_changed(self, val: int) -> None:
         self._sync_preset(val)
-        self.lbl_desc.setText(describe_bonus_id(val))
+        desc_fn = describe_legacy_bonus_id if self._is_legacy else describe_bonus_id
+        self.lbl_desc.setText(desc_fn(val))
 
     def get_values(self) -> tuple[int, int, int]:
         return (self.col_spin.value(), self.row_spin.value(), self.id_spin.value())
@@ -146,12 +161,15 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self.level: BBD1Level | None = None
+        self.is_legacy: bool = False
         self.brick_sprite: BBD1Sprite | None = None
         self.bonus_sprite: BBD1Sprite | None = None
         self.dice_sprite: BBD1Sprite | None = None
         self.suit_sprite: BBD1Sprite | None = None
         self.bg_image: QtGui.QImage = QtGui.QImage()
 
+        self.brick_w: int = BRICK_W
+        self.brick_h: int = BRICK_H
         self.scale_factor: int = 2
         self.show_bg: bool = True
         self.show_guides: bool = True
@@ -184,8 +202,8 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
 
     def _board_px(self) -> tuple[int, int]:
         if self.level is None:
-            return (11 * BRICK_W, 13 * BRICK_H)
-        return (self.level.width * BRICK_W, self.level.height * BRICK_H)
+            return (11 * self.brick_w, 13 * self.brick_h)
+        return (self.level.width * self.brick_w, self.level.height * self.brick_h)
 
     def _update_size(self) -> None:
         bw, bh = self._board_px()
@@ -197,8 +215,8 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
     def _pos_to_cell(self, pt: QtCore.QPoint) -> tuple[int, int] | None:
         if self.level is None:
             return None
-        col = (pt.x() - 1) // (BRICK_W * self.scale_factor)
-        row = (pt.y() - 1) // (BRICK_H * self.scale_factor)
+        col = (pt.x() - 1) // (self.brick_w * self.scale_factor)
+        row = (pt.y() - 1) // (self.brick_h * self.scale_factor)
         if 0 <= col < self.level.width and 0 <= row < self.level.height:
             return (col, row)
         return None
@@ -228,7 +246,8 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
             sw_idx = self._switch_idx()
             if sw_idx >= 0:
                 p_id = self.level.bonuses[row][col]
-                picked = p_id if decode_switch_action(p_id, sw_idx) is not None else 0
+                dec = decode_legacy_switch_action if self.is_legacy else decode_switch_action
+                picked = p_id if dec(p_id, sw_idx) is not None else 0
             else:
                 picked = self.level.bricks[row][col]
             self.brush_picked.emit(picked)
@@ -289,6 +308,17 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
         if brick_id <= 0:
             return
 
+        if self.is_legacy:
+            f_idx = legacy_brick_frame_index(brick_id)
+            if self.brick_sprite is not None and 0 <= f_idx < self.brick_sprite.num_frames:
+                img, ox, oy = self.brick_sprite.render_frame(f_idx, 0)
+                if not img.isNull():
+                    painter.drawImage(x + ox, y + oy, img)
+                    return
+            col = QtGui.QColor(BRICK_FALLBACK_COLORS.get(brick_id, "#8D99AE"))
+            painter.fillRect(x, y, self.brick_w, self.brick_h, col)
+            return
+
         if brick_id == 24 and self.dice_sprite is not None:
             self.dice_sprite.paint_frame_at(painter, 0, x, y)
             self.dice_sprite.paint_frame_at(painter, 5, x + 9, y)
@@ -306,9 +336,9 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
                 return
 
         col = QtGui.QColor(BRICK_FALLBACK_COLORS.get(brick_id, "#8D99AE"))
-        painter.fillRect(x, y, BRICK_W, BRICK_H, col)
+        painter.fillRect(x, y, self.brick_w, self.brick_h, col)
         painter.setPen(col.darker(150))
-        painter.drawRect(x, y, BRICK_W - 1, BRICK_H - 1)
+        painter.drawRect(x, y, self.brick_w - 1, self.brick_h - 1)
 
     def paintEvent(self, event) -> None:
         painter = QtGui.QPainter(self)
@@ -329,38 +359,43 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
         bp = QtGui.QPainter(board)
 
         if self.show_bg and not self.bg_image.isNull():
-            crop_x = BOARD_ORIGIN_X - BG_DRAW_X
-            crop_y = BOARD_ORIGIN_Y - BG_DRAW_Y
+            if self.is_legacy:
+                crop_x = getattr(self.level, "offset_x", 0) * self.brick_w
+                crop_y = getattr(self.level, "offset_y", 0) * self.brick_h
+            else:
+                crop_x = BOARD_ORIGIN_X - BG_DRAW_X
+                crop_y = BOARD_ORIGIN_Y - BG_DRAW_Y
             bp.drawImage(-crop_x, -crop_y, self.bg_image)
 
         for r in range(self.level.height):
-            y = r * BRICK_H
+            y = r * self.brick_h
             for c in range(self.level.width):
                 b_id = self.level.bricks[r][c]
                 if b_id > 0:
-                    self._draw_brick_1x(bp, b_id, c * BRICK_W, y)
+                    self._draw_brick_1x(bp, b_id, c * self.brick_w, y)
 
         if switch_idx >= 0:
             bp.fillRect(0, 0, bw, bh, QtGui.QColor(0, 0, 0, 110))
             sw_colors = ("#F4D35E", "#4EA8DE", "#E07BE0")
             border_col = QtGui.QColor(sw_colors[switch_idx])
+            dec = decode_legacy_switch_action if self.is_legacy else decode_switch_action
             for r in range(self.level.height):
-                y = r * BRICK_H
+                y = r * self.brick_h
                 for c in range(self.level.width):
-                    act = decode_switch_action(self.level.bonuses[r][c], switch_idx)
+                    act = dec(self.level.bonuses[r][c], switch_idx)
                     if act is None:
                         continue
                     target_brick, _ = act
-                    x = c * BRICK_W
+                    x = c * self.brick_w
                     if target_brick > 0:
                         self._draw_brick_1x(bp, target_brick, x, y)
                         bp.setPen(border_col)
-                        bp.drawRect(x, y, BRICK_W - 1, BRICK_H - 1)
+                        bp.drawRect(x, y, self.brick_w - 1, self.brick_h - 1)
                     else:
-                        bp.fillRect(x, y, BRICK_W, BRICK_H, QtGui.QColor(220, 40, 40, 130))
+                        bp.fillRect(x, y, self.brick_w, self.brick_h, QtGui.QColor(220, 40, 40, 130))
                         bp.setPen(QtGui.QColor("#FF4D6D"))
-                        bp.drawLine(x + 2, y + 2, x + BRICK_W - 3, y + BRICK_H - 3)
-                        bp.drawLine(x + BRICK_W - 3, y + 2, x + 2, y + BRICK_H - 3)
+                        bp.drawLine(x + 2, y + 2, x + self.brick_w - 3, y + self.brick_h - 3)
+                        bp.drawLine(x + self.brick_w - 3, y + 2, x + 2, y + self.brick_h - 3)
         bp.end()
 
         painter.drawImage(QtCore.QRect(1, 1, bw * s, bh * s), board)
@@ -369,10 +404,10 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
         if self.show_guides:
             painter.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 38), 1))
             for c in range(self.level.width + 1):
-                gx = 1 + c * BRICK_W * s
+                gx = 1 + c * self.brick_w * s
                 painter.drawLine(gx, 1, gx, 1 + bh * s)
             for r in range(self.level.height + 1):
-                gy = 1 + r * BRICK_H * s
+                gy = 1 + r * self.brick_h * s
                 painter.drawLine(1, gy, 1 + bw * s, gy)
 
         # Bonus outlines & optional sprite icons / cell IDs
@@ -384,14 +419,16 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
             for c in range(self.level.width):
                 b_id = self.level.bricks[r][c]
                 p_id = self.level.bonuses[r][c]
-                rx = 1 + c * BRICK_W * s
-                ry = 1 + r * BRICK_H * s
-                rw = BRICK_W * s
-                rh = BRICK_H * s
+                rx = 1 + c * self.brick_w * s
+                ry = 1 + r * self.brick_h * s
+                rw = self.brick_w * s
+                rh = self.brick_h * s
 
                 if switch_idx < 0 and self.show_bonuses and p_id > 0:
-                    out_col = QtGui.QColor("#FF5CA8") if p_id == 16 else (
-                        QtGui.QColor("#FFD166") if p_id <= 15 else QtGui.QColor("#06D6A0")
+                    gift_id = 29 if self.is_legacy else 16
+                    max_pw = 20 if self.is_legacy else 15
+                    out_col = QtGui.QColor("#FF5CA8") if p_id == gift_id else (
+                        QtGui.QColor("#FFD166") if p_id <= max_pw else QtGui.QColor("#06D6A0")
                     )
                     painter.setBrush(QtCore.Qt.NoBrush)
                     painter.setPen(QtGui.QPen(out_col, 1))
@@ -407,22 +444,23 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
         # Mouse hover preview
         if self.hover_cell is not None:
             hc, hr = self.hover_cell
-            rx = 1 + hc * BRICK_W * s
-            ry = 1 + hr * BRICK_H * s
-            rw = BRICK_W * s
-            rh = BRICK_H * s
+            rx = 1 + hc * self.brick_w * s
+            ry = 1 + hr * self.brick_h * s
+            rw = self.brick_w * s
+            rh = self.brick_h * s
 
             painter.save()
             painter.setOpacity(0.55)
-            prev_tile = QtGui.QImage(BRICK_W, BRICK_H, QtGui.QImage.Format_ARGB32)
+            prev_tile = QtGui.QImage(self.brick_w, self.brick_h, QtGui.QImage.Format_ARGB32)
             prev_tile.fill(0)
             ptp = QtGui.QPainter(prev_tile)
             if switch_idx >= 0:
-                act = decode_switch_action(self.active_bonus_brush, switch_idx)
+                dec = decode_legacy_switch_action if self.is_legacy else decode_switch_action
+                act = dec(self.active_bonus_brush, switch_idx)
                 if act is not None and act[0] > 0:
                     self._draw_brick_1x(ptp, act[0], 0, 0)
                 elif act is not None and act[0] == 0:
-                    ptp.fillRect(0, 0, BRICK_W, BRICK_H, QtGui.QColor(220, 40, 40, 180))
+                    ptp.fillRect(0, 0, self.brick_w, self.brick_h, QtGui.QColor(220, 40, 40, 180))
             elif self.active_brush > 0:
                 self._draw_brick_1x(ptp, self.active_brush, 0, 0)
             ptp.end()
@@ -436,12 +474,12 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
         # Selected cell highlight
         if self.selected_cell is not None:
             sc, sr = self.selected_cell
-            rx = 1 + sc * BRICK_W * s
-            ry = 1 + sr * BRICK_H * s
+            rx = 1 + sc * self.brick_w * s
+            ry = 1 + sr * self.brick_h * s
             painter.setBrush(QtCore.Qt.NoBrush)
             sel_col = "#00F5D4" if switch_idx < 0 else "#FFD166"
             painter.setPen(QtGui.QPen(QtGui.QColor(sel_col), 2))
-            painter.drawRect(rx, ry, BRICK_W * s, BRICK_H * s)
+            painter.drawRect(rx, ry, self.brick_w * s, self.brick_h * s)
 
 
 class LevelEditorTab(QtWidgets.QWidget):
@@ -454,6 +492,7 @@ class LevelEditorTab(QtWidgets.QWidget):
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self._l_entries: list[bytes] = []
+        self._is_legacy: bool = False
         self._levels: dict[int, BBD1Level] = {}
         self._bg_images: dict[int, QtGui.QImage] = {}
         self._current_idx: int = -1
@@ -652,24 +691,37 @@ class LevelEditorTab(QtWidgets.QWidget):
         dice_sprite: BBD1Sprite | None,
         suit_sprite: BBD1Sprite | None,
         bg_images: dict[int, QtGui.QImage],
+        is_legacy: bool = False,
+        brick_size: tuple[int, int] = (BRICK_W, BRICK_H),
     ) -> None:
         self._l_entries = l_entries
+        self._is_legacy = is_legacy
         self._levels.clear()
         self._bg_images = bg_images
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._sync_undo_buttons()
 
+        self.canvas.is_legacy = is_legacy
+        self.canvas.brick_w, self.canvas.brick_h = brick_size
         self.canvas.brick_sprite = brick_sprite
         self.canvas.bonus_sprite = bonus_sprite
         self.canvas.dice_sprite = dice_sprite
         self.canvas.suit_sprite = suit_sprite
+
+        self.cell_bonus_combo.blockSignals(True)
+        self.cell_bonus_combo.clear()
+        for bid, blabel in (LEGACY_BONUS_LABELS if is_legacy else BONUS_LABELS).items():
+            self.cell_bonus_combo.addItem(f"{bid:02d} - {blabel}", bid)
+        self.cell_bonus_combo.blockSignals(False)
+
         self._populate_palette()
 
         self.level_combo.blockSignals(True)
         self.level_combo.clear()
+        min_len = 5 if is_legacy else 2
         for idx, blob in enumerate(l_entries):
-            if len(blob) >= 2:
+            if len(blob) >= min_len:
                 self.level_combo.addItem(describe_level_index(idx), idx)
         self.level_combo.blockSignals(False)
 
@@ -693,7 +745,7 @@ class LevelEditorTab(QtWidgets.QWidget):
         if layer.startswith("switch"):
             sw_idx = int(layer[-1]) - 1
             self.pal_box.setTitle(f"Switch #{sw_idx + 1} Actions")
-            entries = switch_palette_entries(sw_idx)
+            entries = (legacy_switch_palette_entries if self._is_legacy else switch_palette_entries)(sw_idx)
             prev_id = self.canvas.active_bonus_brush
             matched = False
             for bid, label, prev_brick, prev_bonus in entries:
@@ -710,7 +762,8 @@ class LevelEditorTab(QtWidgets.QWidget):
         else:
             self.pal_box.setTitle("Brick Palette")
             prev_id = self.canvas.active_brush
-            for bid, label in BRICK_LABELS.items():
+            catalog = LEGACY_BRICK_LABELS if self._is_legacy else BRICK_LABELS
+            for bid, label in catalog.items():
                 item = QtWidgets.QListWidgetItem(f"{bid:02d} - {label}")
                 item.setData(QtCore.Qt.UserRole, bid)
                 item.setIcon(self._make_brick_icon(bid))
@@ -737,7 +790,7 @@ class LevelEditorTab(QtWidgets.QWidget):
             p.drawLine(6, 4, 31, 15)
             p.drawLine(31, 4, 6, 15)
         else:
-            tile = QtGui.QImage(BRICK_W, BRICK_H, QtGui.QImage.Format_ARGB32)
+            tile = QtGui.QImage(self.canvas.brick_w, self.canvas.brick_h, QtGui.QImage.Format_ARGB32)
             tile.fill(0)
             tp = QtGui.QPainter(tile)
             self.canvas._draw_brick_1x(tp, target_brick, 0, 0)
@@ -761,7 +814,7 @@ class LevelEditorTab(QtWidgets.QWidget):
             p.drawRect(1, 1, 35, 17)
             p.drawLine(1, 1, 36, 18)
         else:
-            tile = QtGui.QImage(BRICK_W, BRICK_H, QtGui.QImage.Format_ARGB32)
+            tile = QtGui.QImage(self.canvas.brick_w, self.canvas.brick_h, QtGui.QImage.Format_ARGB32)
             tile.fill(0)
             tp = QtGui.QPainter(tile)
             self.canvas._draw_brick_1x(tp, brick_id, 0, 0)
@@ -774,7 +827,8 @@ class LevelEditorTab(QtWidgets.QWidget):
         if not (0 <= idx < len(self._l_entries)):
             return None
         if idx not in self._levels:
-            self._levels[idx] = BBD1Level.from_bytes(self._l_entries[idx])
+            cls = BBD1LegacyLevel if self._is_legacy else BBD1Level
+            self._levels[idx] = cls.from_bytes(self._l_entries[idx])
         return self._levels[idx]
 
     def _commit_current_level(self) -> None:
@@ -920,7 +974,9 @@ class LevelEditorTab(QtWidgets.QWidget):
         col, row = cell
         b_id = lvl.bricks[row][col]
         p_id = lvl.bonuses[row][col]
-        self.lbl_cell.setText(f"Cell: ({col}, {row}) - {BRICK_LABELS.get(b_id, f'Brick #{b_id}')}")
+        b_labels = LEGACY_BRICK_LABELS if self._is_legacy else BRICK_LABELS
+        desc_fn = describe_legacy_bonus_id if self._is_legacy else describe_bonus_id
+        self.lbl_cell.setText(f"Cell: ({col}, {row}) - {b_labels.get(b_id, f'Brick #{b_id}')}")
         self.cell_brick_spin.setEnabled(True)
         self.cell_bonus_combo.setEnabled(True)
         self.cell_bonus_spin.setEnabled(True)
@@ -929,7 +985,7 @@ class LevelEditorTab(QtWidgets.QWidget):
         c_idx = self.cell_bonus_combo.findData(p_id)
         if c_idx >= 0:
             self.cell_bonus_combo.setCurrentIndex(c_idx)
-        self.lbl_bonus_desc.setText(describe_bonus_id(p_id))
+        self.lbl_bonus_desc.setText(desc_fn(p_id))
         self._updating_inspector = False
 
     def _on_inspector_brick_changed(self, val: int) -> None:
@@ -974,7 +1030,7 @@ class LevelEditorTab(QtWidgets.QWidget):
             return
 
         cat_filter = self.bonus_filter_combo.currentText()
-        all_entries = list_level_bonuses(lvl)
+        all_entries = (list_legacy_level_bonuses if self._is_legacy else list_level_bonuses)(lvl)
         shown = [e for e in all_entries if cat_filter == "All" or e.category == cat_filter]
         self.lbl_bonus_list.setText(f"Bonuses ({len(shown)}/{len(all_entries)}):")
 
@@ -1000,7 +1056,7 @@ class LevelEditorTab(QtWidgets.QWidget):
         if lvl is None:
             return
         sc, sr = self.canvas.selected_cell if self.canvas.selected_cell is not None else (0, 0)
-        dlg = BonusEditorDialog(lvl.width, lvl.height, col=sc, row=sr, bonus_id=1, is_new=True, parent=self)
+        dlg = BonusEditorDialog(lvl.width, lvl.height, col=sc, row=sr, bonus_id=1, is_new=True, is_legacy=self._is_legacy, parent=self)
         res = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
         if res != QtWidgets.QDialog.Accepted:
             return
@@ -1022,7 +1078,7 @@ class LevelEditorTab(QtWidgets.QWidget):
         old_c, old_r = item.data(QtCore.Qt.UserRole)
         old_bid = lvl.bonuses[old_r][old_c]
         dlg = BonusEditorDialog(
-            lvl.width, lvl.height, col=old_c, row=old_r, bonus_id=max(1, old_bid), is_new=False, parent=self
+            lvl.width, lvl.height, col=old_c, row=old_r, bonus_id=max(1, old_bid), is_new=False, is_legacy=self._is_legacy, parent=self
         )
         res = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
         if res != QtWidgets.QDialog.Accepted:
@@ -1079,7 +1135,8 @@ class LevelEditorTab(QtWidgets.QWidget):
         try:
             with open(in_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            lvl = BBD1Level.from_dict(data)
+            cls = BBD1LegacyLevel if self._is_legacy else BBD1Level
+            lvl = cls.from_dict(data)
             self._push_undo_snapshot()
             self._levels[self._current_idx] = lvl
             self.canvas.set_level(lvl)

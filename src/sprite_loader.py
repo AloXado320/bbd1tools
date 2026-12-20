@@ -25,6 +25,7 @@ FMT_4BPP = 5632           # 2 pixels/byte
 FMT_2BPP = 1024           # 4 pixels/byte
 FMT_1BPP = 512            # 8 pixels/byte
 FMT_8BPP_RAW = 22018      # 1 byte/pixel
+FMT_LEGACY_RLE = 9985     # Legacy v1 byte RLE (>127 = run of b-128)
 
 
 def _apply_j2me_transform(img: QtGui.QImage, flags: int) -> QtGui.QImage:
@@ -804,4 +805,383 @@ class BBD1Sprite:
                 m_img = _apply_j2me_transform(m_img, fl)
             painter.drawImage(gx - min_x + 2, gy - min_y + 2, m_img)
         painter.end()
+        return canvas
+
+
+# ---------------------------------------------------------------------------
+# BBD1 Legacy (v1 / N80) .bsprite parser & renderer (exact port of a_n80.java)
+# ---------------------------------------------------------------------------
+
+_LEGACY_FONT_ACCENTS: dict[int, int] = {
+    193: 59, 225: 59, 211: 60, 243: 60, 205: 61, 237: 61, 201: 62, 233: 62,
+    218: 63, 250: 63, 209: 64, 241: 64, 161: 65, 191: 66, 223: 67,
+    196: 68, 228: 68, 214: 69, 246: 69, 220: 70, 252: 70, 231: 71, 199: 71,
+    192: 72, 224: 72, 210: 73, 242: 73, 204: 74, 236: 74, 200: 75, 232: 75,
+    217: 76, 249: 76, 194: 77, 226: 77, 212: 78, 244: 78, 206: 79, 238: 79,
+    202: 80, 234: 80, 219: 81, 251: 81,
+}
+
+_LEGACY_TEXT_COLORS: dict[int, int] = {
+    1: 0xFFFFFFFF,
+    2: 0xFFFF7700,
+    3: 0xFF780000,
+    4: 0xFF77CEFF,
+    5: 0xFF00AA00,
+    6: 0xFF000000,
+    7: 0xFF777777,
+}
+
+
+class BBD1LegacySprite:
+    """Parser & renderer for BBD1 Legacy v1 .bsprite files (a_n80.java)."""
+
+    def __init__(self, data: bytes) -> None:
+        self.raw_data = data
+        self.alpha_map = None
+        self.bs_flags: int = FLAG_BS_INDEXED
+        self.pixel_format: int = ENCODE_ARGB4444
+        self.data_format: int = 0
+        self._unk_header: int = 0
+
+        self.num_palettes: int = 0
+        self.num_colors: int = 0
+        self.palettes: list[list[int]] = []
+
+        self.num_modules: int = 0
+        self.mod_w: list[int] = []
+        self.mod_h: list[int] = []
+        self.mod_ox: list[int] = []
+        self.mod_oy: list[int] = []
+        self.mod_blobs: list[bytes] = []
+
+        self.aframes_raw: bytes = b""
+        self.num_aframes: int = 0
+        self.anim_nframes: list[int] = []
+        self.anim_first: list[int] = []
+        self.frame_nmod: list[int] = []
+
+        self._mod_cache: dict[tuple[int, int], QtGui.QImage] = {}
+        self._parse(data)
+
+    def _parse(self, data: bytes) -> None:
+        n = len(data)
+        if n < 8:
+            raise ValueError(f"Legacy .bsprite too small ({n} bytes).")
+        pos = 0
+        self.data_format = struct.unpack_from("<H", data, pos)[0]
+        pos += 2
+        self._unk_header = struct.unpack_from("<H", data, pos)[0]
+        pos += 2
+        self.num_palettes = data[pos]
+        pos += 1
+        c_cnt = data[pos]
+        pos += 1
+        self.num_colors = 256 if c_cnt == 0 else c_cnt
+
+        self.palettes = []
+        for _ in range(self.num_palettes):
+            pal: list[int] = []
+            for _c in range(self.num_colors):
+                v = struct.unpack_from("<H", data, pos)[0]
+                pos += 2
+                a = ((v >> 12) & 0xF) * 17
+                r = ((v >> 8) & 0xF) * 17
+                g = ((v >> 4) & 0xF) * 17
+                b = (v & 0xF) * 17
+                pal.append((a << 24) | (r << 16) | (g << 8) | b)
+            self.palettes.append(pal)
+
+        self.num_modules = struct.unpack_from("<H", data, pos)[0]
+        pos += 2
+        for _ in range(self.num_modules):
+            w, h, ox, oy = struct.unpack_from("<BBbb", data, pos)
+            pos += 4
+            self.mod_w.append(w)
+            self.mod_h.append(h)
+            self.mod_ox.append(ox)
+            self.mod_oy.append(oy)
+
+        self.mod_blobs = []
+        for _ in range(self.num_modules):
+            blen = struct.unpack_from("<H", data, pos)[0]
+            pos += 2
+            self.mod_blobs.append(data[pos : pos + blen])
+            pos += blen
+
+        if pos + 2 <= n:
+            self.num_aframes = struct.unpack_from("<H", data, pos)[0]
+            pos += 2
+            if self.num_aframes > 0:
+                end = pos + self.num_aframes * 4
+                self.aframes_raw = data[pos:end]
+                pos = end
+
+        if pos + 2 <= n:
+            n_anims = struct.unpack_from("<H", data, pos)[0]
+            pos += 2
+            for _ in range(n_anims):
+                if pos + 4 > n:
+                    break
+                cnt, first = struct.unpack_from("<HH", data, pos)
+                pos += 4
+                self.anim_nframes.append(cnt)
+                self.anim_first.append(first)
+
+        self.frame_nmod = [1] * self.num_modules
+
+    @property
+    def num_frames(self) -> int:
+        return self.num_anims if self.num_anims > 0 else self.num_modules
+
+    @property
+    def num_anims(self) -> int:
+        return len(self.anim_nframes)
+
+    def clear_cache(self) -> None:
+        self._mod_cache.clear()
+
+    def _decode_pixels(self, mod_idx: int, pal_idx: int) -> list[int]:
+        w = self.mod_w[mod_idx]
+        h = self.mod_h[mod_idx]
+        n_pix = w * h
+        pal = self.palettes[pal_idx]
+        blob = self.mod_blobs[mod_idx]
+        out: list[int] = []
+        fmt = self.data_format
+
+        if fmt == FMT_LEGACY_RLE:
+            p = 0
+            blen = len(blob)
+            while len(out) < n_pix and p < blen:
+                b = blob[p]
+                p += 1
+                if b > 127:
+                    if p >= blen:
+                        break
+                    col = pal[blob[p] % len(pal)]
+                    p += 1
+                    out.extend([col] * (b - 128))
+                else:
+                    out.append(pal[b % len(pal)])
+        elif fmt == FMT_4BPP:
+            for b in blob:
+                out.append(pal[(b >> 4) & 0xF])
+                out.append(pal[b & 0xF])
+                if len(out) >= n_pix:
+                    break
+        elif fmt == FMT_2BPP:
+            for b in blob:
+                out.append(pal[(b >> 6) & 3])
+                out.append(pal[(b >> 4) & 3])
+                out.append(pal[(b >> 2) & 3])
+                out.append(pal[b & 3])
+                if len(out) >= n_pix:
+                    break
+        elif fmt == FMT_1BPP:
+            for b in blob:
+                for bit in (7, 6, 5, 4, 3, 2, 1, 0):
+                    out.append(pal[(b >> bit) & 1])
+                if len(out) >= n_pix:
+                    break
+        elif fmt == FMT_8BPP_RAW:
+            for b in blob[:n_pix]:
+                out.append(pal[b % len(pal)])
+
+        if len(out) < n_pix:
+            out.extend([0] * (n_pix - len(out)))
+        elif len(out) > n_pix:
+            del out[n_pix:]
+        return out
+
+    def render_module(self, mod_idx: int, pal_idx: int = 0, use_alpha_map: bool = True) -> QtGui.QImage:
+        if not (0 <= mod_idx < self.num_modules) or not self.palettes:
+            return QtGui.QImage()
+        pal_idx = max(0, min(pal_idx, len(self.palettes) - 1))
+        key = (mod_idx, pal_idx)
+        if key in self._mod_cache:
+            return self._mod_cache[key]
+        w, h = self.mod_w[mod_idx], self.mod_h[mod_idx]
+        if w <= 0 or h <= 0:
+            return QtGui.QImage()
+        pixels = self._decode_pixels(mod_idx, pal_idx)
+        raw_bgra = struct.pack(f"<{w * h}I", *pixels)
+        img = QtGui.QImage(raw_bgra, w, h, w * 4, QtGui.QImage.Format_ARGB32).copy()
+        self._mod_cache[key] = img
+        return img
+
+    def render_frame(self, frame_idx: int, pal_idx: int = 0, use_alpha_map: bool = True) -> tuple[QtGui.QImage, int, int]:
+        if self.num_anims > 0 and 0 <= frame_idx < self.num_anims:
+            info = self.get_anim_frame_info(frame_idx, 0)
+            if info is not None:
+                mod_id, _dur, _ox, _oy, fl = info
+                img = self.render_module(mod_id, pal_idx)
+                if not img.isNull() and fl:
+                    # Legacy transform mapping from a_n80.java: 192->1, 128->2, 64->3
+                    t_map = {192: 1, 128: 2, 64: 3}
+                    t = t_map.get(fl & 0xFF, 0)
+                    if t:
+                        img = _apply_j2me_transform(img, t)
+                return img, 0, 0
+        if 0 <= frame_idx < self.num_modules:
+            return self.render_module(frame_idx, pal_idx), 0, 0
+        return QtGui.QImage(), 0, 0
+
+    def paint_frame_at(self, painter: QtGui.QPainter, frame_idx: int, x: int, y: int, pal_idx: int = 0, use_alpha_map: bool = True) -> None:
+        img, ox, oy = self.render_frame(frame_idx, pal_idx=pal_idx)
+        if not img.isNull():
+            painter.drawImage(x + ox, y + oy, img)
+
+    def get_anim_frame_info(self, anim_idx: int, step_idx: int) -> tuple[int, int, int, int, int] | None:
+        if not (0 <= anim_idx < len(self.anim_nframes)):
+            return None
+        cnt = self.anim_nframes[anim_idx]
+        if cnt <= 0:
+            return None
+        af_idx = self.anim_first[anim_idx] + (step_idx % cnt)
+        off = af_idx * 4
+        if off + 4 > len(self.aframes_raw):
+            return None
+        mod_id = self.aframes_raw[off]
+        dur = self.aframes_raw[off + 1]
+        fl = self.aframes_raw[off + 2]
+        return (mod_id, dur, 0, 0, fl)
+
+    def set_palette_color(self, pal_idx: int, color_idx: int, argb: int) -> None:
+        if 0 <= pal_idx < len(self.palettes) and 0 <= color_idx < len(self.palettes[pal_idx]):
+            self.palettes[pal_idx][color_idx] = argb & 0xFFFFFFFF
+            self.clear_cache()
+
+    def replace_module_image(self, mod_idx: int, image: QtGui.QImage, pal_idx: int = 0) -> None:
+        if not (0 <= mod_idx < self.num_modules):
+            raise ValueError("Invalid module index.")
+        w, h = self.mod_w[mod_idx], self.mod_h[mod_idx]
+        img = image.convertToFormat(QtGui.QImage.Format_ARGB32)
+        if img.width() != w or img.height() != h:
+            raise ValueError(f"PNG size ({img.width()}x{img.height()}) must match module ({w}x{h}).")
+        pal = self.palettes[pal_idx]
+        pal_rgb = [(((c >> 24) & 0xFF), ((c >> 16) & 0xFF), ((c >> 8) & 0xFF), (c & 0xFF)) for c in pal]
+        indices: list[int] = []
+        for y in range(h):
+            for x in range(w):
+                p = img.pixel(x, y)
+                pa, pr, pg, pb = (p >> 24) & 0xFF, (p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF
+                best_i, best_d = 0, 10**12
+                for i, (ca, cr, cg, cb) in enumerate(pal_rgb):
+                    if pa < 64 and ca < 64:
+                        best_i = i
+                        break
+                    d = (pr - cr) ** 2 + (pg - cg) ** 2 + (pb - cb) ** 2 + (pa - ca) ** 2 * 2
+                    if d < best_d:
+                        best_d, best_i = d, i
+                indices.append(best_i)
+        # Reuse BBD1Sprite encoder logic
+        tmp_fmt = FMT_I256RLE if self.data_format == FMT_LEGACY_RLE else self.data_format
+        out = bytearray()
+        if tmp_fmt == FMT_I256RLE:
+            i, n = 0, len(indices)
+            while i < n:
+                col, run = indices[i] & 0xFF, 1
+                while i + run < n and run < 127 and (indices[i + run] & 0xFF) == col:
+                    run += 1
+                if run >= 2 or col > 127:
+                    out.extend((128 + run, col))
+                else:
+                    out.append(col)
+                i += run
+        elif tmp_fmt == FMT_4BPP:
+            for i in range(0, len(indices), 2):
+                out.append(((indices[i] & 0xF) << 4) | (indices[i + 1] & 0xF if i + 1 < len(indices) else 0))
+        elif tmp_fmt == FMT_2BPP:
+            for i in range(0, len(indices), 4):
+                val = 0
+                for k in range(4):
+                    val |= (indices[i + k] & 3 if i + k < len(indices) else 0) << (6 - k * 2)
+                out.append(val)
+        elif tmp_fmt == FMT_1BPP:
+            for i in range(0, len(indices), 8):
+                val = 0
+                for k in range(8):
+                    val |= (indices[i + k] & 1 if i + k < len(indices) else 0) << (7 - k)
+                out.append(val)
+        else:
+            out.extend(c & 0xFF for c in indices)
+        self.mod_blobs[mod_idx] = bytes(out)
+        self.clear_cache()
+
+    def to_bytes(self) -> bytes:
+        out = bytearray(struct.pack("<HHBB", self.data_format, self._unk_header, self.num_palettes, self.num_colors & 0xFF))
+        for pal in self.palettes:
+            for argb in pal:
+                v = (((argb >> 28) & 0xF) << 12) | (((argb >> 20) & 0xF) << 8) | (((argb >> 12) & 0xF) << 4) | ((argb >> 4) & 0xF)
+                out.extend(struct.pack("<H", v))
+        out.extend(struct.pack("<H", self.num_modules))
+        for i in range(self.num_modules):
+            out.extend(struct.pack("<BBbb", self.mod_w[i], self.mod_h[i], self.mod_ox[i], self.mod_oy[i]))
+        for blob in self.mod_blobs:
+            out.extend(struct.pack("<H", len(blob)))
+            out.extend(blob)
+        out.extend(struct.pack("<H", self.num_aframes))
+        if self.num_aframes > 0:
+            out.extend(self.aframes_raw)
+        out.extend(struct.pack("<H", len(self.anim_nframes)))
+        for cnt, first in zip(self.anim_nframes, self.anim_first):
+            out.extend(struct.pack("<HH", cnt, first))
+        return bytes(out)
+
+    def render_text(
+        self,
+        text_bytes: bytes,
+        glyph_map: bytes | None = None,
+        base_pal: int = 0,
+        line_spacing: int | None = None,
+        char_spacing: int = 0,
+        max_width: int = 0,
+    ) -> QtGui.QImage:
+        """Render BBD1 Legacy string using a_n80.java font mapping."""
+        if self.num_modules == 0 or not self.palettes:
+            return QtGui.QImage()
+        space_w = self.mod_w[0] + self.mod_ox[0]
+        line_h = max(1, self.mod_h[0])
+        step_y = line_h + (2 if line_spacing is None else line_spacing)
+        base_ox0 = self.mod_ox[0]
+        pal_idx = max(0, min(base_pal, len(self.palettes) - 1))
+
+        draws: list[tuple[int, int, int]] = []
+        x, y = 0, 0
+        for ch in text_bytes:
+            if ch == 32:
+                x += space_w
+                if max_width > 0 and x >= max_width:
+                    x, y = 0, y + step_y
+                continue
+            if ch in (10, 42):  # '\n' or '*' line break
+                x, y = 0, y + step_y
+                continue
+            if ch < 32:
+                continue
+            if 97 <= ch <= 122:
+                ch = ch - 97 + 65
+            glyph = _LEGACY_FONT_ACCENTS.get(ch, ch - 32)
+            if not (0 <= glyph < self.num_modules):
+                continue
+            adv = max(1, self.mod_w[glyph] - self.mod_ox[glyph] + base_ox0 + char_spacing)
+            if max_width > 0 and x > 0 and x + adv > max_width:
+                x, y = 0, y + step_y
+            draws.append((glyph, x - self.mod_ox[glyph], y - self.mod_oy[glyph]))
+            x += adv
+
+        if not draws:
+            return QtGui.QImage()
+        min_x = min(d[1] for d in draws)
+        min_y = min(d[2] for d in draws)
+        max_x = max(d[1] + self.mod_w[d[0]] for d in draws)
+        max_y = max(d[2] + self.mod_h[d[0]] for d in draws)
+        canvas = QtGui.QImage(max(1, max_x - min_x + 4), max(1, max_y - min_y + 4), QtGui.QImage.Format_ARGB32)
+        canvas.fill(0)
+        p = QtGui.QPainter(canvas)
+        for gid, gx, gy in draws:
+            m_img = self.render_module(gid, pal_idx)
+            if not m_img.isNull():
+                p.drawImage(gx - min_x + 2, gy - min_y + 2, m_img)
+        p.end()
         return canvas
