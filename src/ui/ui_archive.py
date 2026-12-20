@@ -130,6 +130,12 @@ def describe_archive_entry(archive_name: str, idx: int, blob: bytes, ext: str) -
         lang_name = BBD1_LANGUAGE_NAMES.get(idx, f"Lang {idx}")
         return f"Localized Cover Text ({lang_name})"
 
+    if logical == "bg":
+        return f"Location {idx + 1} Background (PNG)"
+
+    if logical == "hst":
+        return f"Character Portrait #{idx} (PNG)"
+
     pairs = BBD1_KNOWN_ALPHA_PAIRS.get(logical, {})
     for sp_idx, alpha_idx in pairs.items():
         if idx == alpha_idx:

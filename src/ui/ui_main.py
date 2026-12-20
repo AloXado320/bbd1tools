@@ -170,7 +170,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._reload_level_visuals()
 
     def _on_archive_replaced(self, archive_name: str, _entry_idx: int) -> None:
-        if archive_name.lower() in ("/l", "/si", "/smg"):
+        if archive_name.lower() in ("/l", "/si", "/smg", "/bg"):
             self._reload_level_visuals()
         if archive_name.lower() in ("/s", "/d1"):
             self._reload_strings()
@@ -278,6 +278,13 @@ class MainWindow(QtWidgets.QMainWindow):
             img = QtGui.QImage.fromData(self.jar_session.read_file(actual), "PNG")
             if not img.isNull():
                 bgs[loc] = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+
+        if not bgs and "/bg" in self.archive_buffers:
+            for loc, blob in enumerate(self.archive_buffers["/bg"][:6]):
+                if blob:
+                    img = QtGui.QImage.fromData(blob, "PNG")
+                    if not img.isNull():
+                        bgs[loc] = img.convertToFormat(QtGui.QImage.Format_ARGB32)
         return bgs
 
     def _reload_level_visuals(self) -> None:
