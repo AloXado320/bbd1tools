@@ -321,7 +321,7 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
 
         if brick_id == 24 and self.dice_sprite is not None:
             self.dice_sprite.paint_frame_at(painter, 0, x, y)
-            self.dice_sprite.paint_frame_at(painter, 5, x + 9, y)
+            self.dice_sprite.paint_frame_at(painter, 5, x + (self.brick_w // 2), y)
             return
 
         if brick_id == 22 and self.suit_sprite is not None:

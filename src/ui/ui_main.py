@@ -355,7 +355,14 @@ class MainWindow(QtWidgets.QMainWindow):
         dice_sp = self._safe_load_sprite("/smg", 3)
         suit_sp = self._safe_load_sprite("/smg", 4)
         bgs = self._load_bg_images()
-        self.level_tab.load_data(l_entries, brick_sp, bonus_sp, dice_sp, suit_sp, bgs, is_legacy=False)
+        bw, bh = 19, 10
+        if brick_sp is not None and brick_sp.num_frames > 0:
+            sample, _, _ = brick_sp.render_frame(0, 0)
+            if not sample.isNull() and sample.width() > 0 and sample.height() > 0:
+                bw, bh = sample.width(), sample.height()
+        self.level_tab.load_data(
+            l_entries, brick_sp, bonus_sp, dice_sp, suit_sp, bgs, is_legacy=False, brick_size=(bw, bh)
+        )
         self.blocks_tab.load_data(brick_sp, dice_sp, suit_sp, is_legacy=False)
 
     def _reload_strings(self) -> None:
