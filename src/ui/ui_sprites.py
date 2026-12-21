@@ -122,7 +122,7 @@ class SpriteViewerTab(QtWidgets.QWidget):
         self.archive_combo.clear()
         for name in buffers.keys():
             low = name.lower()
-            if (is_legacy and low in ("/bsprite", "/r2", "/r6", "/s.pak", "/f.pak", "/l0", "/l1", "/l2", "/l3", "/l4")) or (
+            if (is_legacy and low in ("/bsprite", "/r2", "/r6", "/s.pak", "/f.pak", "/l0", "/l1", "/l2", "/l3", "/l4", "/s", "/ss")) or (
                 not is_legacy and low in SPRITE_ARCHIVES
             ):
                 self.archive_combo.addItem(name)

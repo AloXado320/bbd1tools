@@ -10,7 +10,12 @@ from src.bbd1_codec import (
     build_string_table,
     parse_string_table,
 )
-from src.bbd1_legacy_codec import build_str_file, parse_str_file
+from src.bbd1_legacy_codec import (
+    build_motol6_text_bin,
+    build_str_file,
+    parse_motol6_text_bin,
+    parse_str_file,
+)
 from src.sprite_loader import BBD1Sprite
 from src.ui.ui_images import ImagePreviewWidget
 
@@ -337,7 +342,11 @@ class StringsEditorTab(QtWidgets.QWidget):
         if self._is_legacy:
             self._cur_str_name = str(self.lang_combo.itemData(combo_idx))
             self._cur_lang = combo_idx
-            self._strings = parse_str_file(self._legacy_str_files.get(self._cur_str_name, b""))
+            raw = self._legacy_str_files.get(self._cur_str_name, b"")
+            if self._cur_str_name.lower().endswith(".bin"):
+                self._strings = parse_motol6_text_bin(raw)
+            else:
+                self._strings = parse_str_file(raw)
         else:
             lang = int(self.lang_combo.itemData(combo_idx))
             self._cur_lang = lang
@@ -396,7 +405,10 @@ class StringsEditorTab(QtWidgets.QWidget):
 
         try:
             if self._is_legacy:
-                self._legacy_str_files[self._cur_str_name] = build_str_file(self._strings)
+                if self._cur_str_name.lower().endswith(".bin"):
+                    self._legacy_str_files[self._cur_str_name] = build_motol6_text_bin(self._strings)
+                else:
+                    self._legacy_str_files[self._cur_str_name] = build_str_file(self._strings)
             else:
                 text_blob, off_blob = build_string_table(self._strings)
                 self._s_entries[self._cur_lang * 2] = text_blob
@@ -466,7 +478,10 @@ class StringsEditorTab(QtWidgets.QWidget):
                 raise ValueError("JSON must be an array of strings.")
             new_list = [editable_to_bytes(str(s)) for s in items]
             if self._is_legacy:
-                self._legacy_str_files[self._cur_str_name] = build_str_file(new_list)
+                if self._cur_str_name.lower().endswith(".bin"):
+                    self._legacy_str_files[self._cur_str_name] = build_motol6_text_bin(new_list)
+                else:
+                    self._legacy_str_files[self._cur_str_name] = build_str_file(new_list)
             else:
                 text_blob, off_blob = build_string_table(new_list)
                 self._s_entries[self._cur_lang * 2] = text_blob

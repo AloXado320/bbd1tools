@@ -385,6 +385,68 @@ def read_e370_brick_merge_table(d_raw: bytes) -> bytes:
     return d_raw[6457 : 6457 + 27] if len(d_raw) >= 6457 + 27 else b""
 
 
+MOTOL6_BRICK_MERGE_TABLE: bytes = bytes(
+    [1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 3, 1, 0, 0, 0, 0, 2, 2, 2, 3, 0, 3, 2]
+)
+
+
+def read_motol6_i_archive(raw: bytes) -> list[bytes]:
+    """Parse Motorola L6 /i or /adds image pack (1-byte count + uint16 LE abs offsets)."""
+    if len(raw) < 5:
+        return []
+    count = raw[0]
+    if len(raw) < 1 + (count + 1) * 2:
+        return []
+    offsets = struct.unpack_from(f"<{count + 1}H", raw, 1)
+    out: list[bytes] = []
+    for i in range(count):
+        s, e = offsets[i], offsets[i + 1]
+        out.append(raw[s:e] if 0 <= s <= e <= len(raw) else b"")
+    return out
+
+
+def pair_motol6_sprites(entries: list[bytes]) -> list[bytes]:
+    """Concatenate (meta, png_data) entry pairs from Motorola L6 /s or /ss."""
+    out: list[bytes] = []
+    for i in range(0, len(entries) - 1, 2):
+        a, b = entries[i], entries[i + 1]
+        out.append((a + b) if (a and b) else b"")
+    return out
+
+
+def parse_motol6_text_bin(raw: bytes) -> list[bytes]:
+    """Parse Motorola L6 /Text.bin (uint32 count + uint32[count] char offsets + UTF-8)."""
+    if len(raw) < 4:
+        return []
+    count = struct.unpack_from("<I", raw, 0)[0]
+    hdr = 4 + count * 4
+    if len(raw) < hdr:
+        return []
+    ends = struct.unpack_from(f"<{count}I", raw, 4)
+    text = raw[hdr:].decode("utf-8", errors="replace")
+    out: list[bytes] = []
+    prev = 0
+    for end in ends:
+        out.append(text[prev:end].encode("latin-1", errors="replace"))
+        prev = end
+    return out
+
+
+def build_motol6_text_bin(entries: list[bytes]) -> bytes:
+    """Serialize string entries back into Motorola L6 /Text.bin format."""
+    strs = [e.decode("latin-1", errors="replace") for e in entries]
+    ends: list[int] = []
+    cur = 0
+    for s in strs:
+        cur += len(s)
+        ends.append(cur)
+    out = bytearray(struct.pack("<I", len(strs)))
+    if ends:
+        out.extend(struct.pack(f"<{len(ends)}I", *ends))
+    out.extend("".join(strs).encode("utf-8"))
+    return bytes(out)
+
+
 def split_concatenated_legacy_sprites(raw: bytes) -> list[bytes]:
     """Split a raw stream of back-to-back BBD1 Legacy v1 sprites (Nokia 6111 /l0../l4)."""
     out: list[bytes] = []
