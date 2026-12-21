@@ -104,6 +104,50 @@ SB_ENTRY_LABELS: dict[int, str] = {
     8: "Boss 1 HP Bar (a[75])",
 }
 
+R2_ENTRY_LABELS: dict[int, str] = {
+    0: "Board Border Kit (aZ)",
+    1: "Boss Life Icon (PNG)",
+    2: "Location 1 Gifts (KI[0])",
+    3: "Location 2 Gifts (KI[1])",
+    4: "Location 3 Gifts (KI[2])",
+    5: "Location 4 Gifts (KI[3])",
+    6: "Location 5 Gifts (KI[4])",
+    7: "HUD Life Icon (PNG)",
+    8: "Explosion FX (SI)",
+    9: "Magnet Paddle FX (D.E)",
+    10: "Newspaper Header (PNG)",
+    11: "Player Paddle (D.S)",
+    12: "VS / Pong Paddle (D.A)",
+    13: "Paddle Reactor FX (D.H)",
+    14: "Small Map Graphic (PNG)",
+    15: "Balls & Trails (PI)",
+    16: "Brick Tileset (B.C)",
+    17: "Brick Explosion FX (BI)",
+    18: "Power-Up Items (y)",
+    19: "Laser Turret FX (D.G)",
+    20: "Brick Destroy FX (vZ)",
+    21: "Font HUD / Digits (n[2])",
+    22: "Font Small / Body (n[0])",
+    23: "Font Large / Title (n[1])",
+    24: "Shop Boat / Upgrade Icon (B)",
+    25: "Boss 1 Sprite (JI)",
+    26: "Boss 4 Jackpot Body",
+    27: "Boss 4 Jackpot Diamond",
+    28: "Boss 4 Jackpot Light",
+    29: "Boss 4 Jackpot Lever",
+    30: "Boss 4 Jackpot Roll",
+    31: "Boss 4 Jackpot Slot",
+    32: "Boss 2 UFO Body",
+    33: "Boss 2 UFO Effect",
+    34: "Boss 2 UFO Base",
+}
+
+R6_ENTRY_LABELS: dict[int, str] = {
+    6: "World Map Background (PNG)",
+    7: "World Map Selection Cursor (PNG)",
+    9: "Menu Arrow Triangle (PNG)",
+}
+
 
 def describe_archive_entry(archive_name: str, idx: int, blob: bytes, ext: str) -> str:
     """Return a concise in-game role or track description for a BBD1 archive entry."""
@@ -135,6 +179,31 @@ def describe_archive_entry(archive_name: str, idx: int, blob: bytes, ext: str) -
 
     if logical == "hst":
         return f"Character Portrait #{idx} (PNG)"
+
+    if logical == "r0":
+        if idx == 0:
+            return "Levels Pack (levels.dat format)"
+        if idx == 1:
+            return "Gameloft Logo (PNG)"
+
+    if logical == "r1":
+        if 0 <= idx < 5:
+            return f"Character Portrait #{idx + 1} (PNG)"
+        if 5 <= idx < 10:
+            return f"Location {idx - 4} Background (PNG)"
+        if 10 <= idx < 15:
+            return f"Location {idx - 9} Intro Thumb (PNG)"
+        if idx == 15:
+            return "Title / Splash Screen (PNG)"
+
+    if logical == "r2":
+        return R2_ENTRY_LABELS.get(idx, f"Legacy Sprite #{idx:02d}")
+
+    if logical == "r6":
+        return R6_ENTRY_LABELS.get(idx, f"World Map Building Sprite #{idx:02d}")
+
+    if logical == "r7":
+        return "Dialog Box (PNG)" if idx == 0 else ("Strings Table (.str)" if idx == 1 else f"UI Data #{idx:02d}")
 
     pairs = BBD1_KNOWN_ALPHA_PAIRS.get(logical, {})
     for sp_idx, alpha_idx in pairs.items():

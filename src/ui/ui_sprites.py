@@ -3,7 +3,7 @@ from __future__ import annotations
 from Qt import QtCore, QtGui, QtWidgets
 
 from src.bbd1_codec import BBD1_KNOWN_ALPHA_PAIRS
-from src.sprite_loader import BBD1LegacySprite, BBD1Sprite
+from src.sprite_loader import BBD1Sprite, load_legacy_sprite
 from src.ui.ui_archive import describe_archive_entry
 from src.ui.ui_images import ImagePreviewWidget
 
@@ -121,7 +121,10 @@ class SpriteViewerTab(QtWidgets.QWidget):
         self.archive_combo.blockSignals(True)
         self.archive_combo.clear()
         for name in buffers.keys():
-            if (is_legacy and name == "/bsprite") or (not is_legacy and name.lower() in SPRITE_ARCHIVES):
+            low = name.lower()
+            if (is_legacy and low in ("/bsprite", "/r2", "/r6")) or (
+                not is_legacy and low in SPRITE_ARCHIVES
+            ):
                 self.archive_combo.addItem(name)
         self.archive_combo.blockSignals(False)
 
@@ -144,9 +147,11 @@ class SpriteViewerTab(QtWidgets.QWidget):
         for idx, blob in enumerate(payloads):
             if not blob or idx in alpha_targets:
                 continue
+            if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+                continue
             if not self._is_legacy and logical == "d1" and idx in (7, 8):
                 continue
-            if self._is_legacy and idx < len(self._legacy_names):
+            if self._is_legacy and logical == "bsprite" and idx < len(self._legacy_names):
                 desc = self._legacy_names[idx]
             else:
                 desc = describe_archive_entry(archive_name, idx, blob, ".bin")
@@ -179,7 +184,7 @@ class SpriteViewerTab(QtWidgets.QWidget):
 
         try:
             if self._is_legacy:
-                sp = BBD1LegacySprite(payloads[entry_idx])
+                sp = load_legacy_sprite(payloads[entry_idx])
             else:
                 sp = BBD1Sprite(payloads[entry_idx], alpha_map=alpha_blob)
         except Exception as exc:

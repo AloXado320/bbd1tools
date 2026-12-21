@@ -1185,3 +1185,224 @@ class BBD1LegacySprite:
                 p.drawImage(gx - min_x + 2, gy - min_y + 2, m_img)
         p.end()
         return canvas
+
+
+# ---------------------------------------------------------------------------
+# BBD1 Legacy PNG-Strip Sprite (Nokia 6230i / j_6230i.java)
+# ---------------------------------------------------------------------------
+
+class BBD1PngStripSprite:
+    """Parser & renderer for 6230i nested-container PNG-strip sprites (J.java)."""
+
+    def __init__(self, data: bytes) -> None:
+        self.raw_data = data
+        self.alpha_map = None
+        self.bs_flags: int = FLAG_BS_PNG_ATLAS
+        self.data_format: int = 0
+        self.num_colors: int = 0
+        self.palettes: list[list[int]] = []
+
+        self.num_modules: int = 0
+        self.mod_x: list[int] = []
+        self.mod_w: list[int] = []
+        self.mod_h: list[int] = []
+        self.mod_ox: list[int] = []
+        self.mod_oy: list[int] = []
+
+        self.aframe_mod: list[int] = []
+        self.aframe_dur: list[int] = []
+        self.aframe_flags: list[int] = []
+        self.anim_nframes: list[int] = []
+        self.anim_first: list[int] = []
+        self.frame_nmod: list[int] = []
+
+        self.atlas_images: list[QtGui.QImage] = []
+        self._mod_cache: dict[tuple[int, int], QtGui.QImage] = {}
+        self._parse(data)
+
+    def _parse(self, data: bytes) -> None:
+        if len(data) < 6:
+            raise ValueError("PNG-strip sprite too small.")
+        num_offsets = struct.unpack_from("<H", data, 0)[0]
+        header_size = 2 + num_offsets * 4
+        if num_offsets < 3 or len(data) < header_size:
+            raise ValueError("Invalid PNG-strip sub-container header.")
+        offsets = struct.unpack_from(f"<{num_offsets}I", data, 2)
+
+        entries: list[bytes] = []
+        for i in range(num_offsets - 1):
+            s = header_size + offsets[i]
+            e = header_size + offsets[i + 1]
+            entries.append(data[s:e] if 0 <= s <= e <= len(data) else b"")
+
+        # Entry 0: module & animation metadata
+        meta = entries[0]
+        pos = 0
+        self.num_modules = struct.unpack_from("<H", meta, pos)[0]
+        pos += 2
+        cur_x = 0
+        for _ in range(self.num_modules):
+            w, h, ox, oy = struct.unpack_from("<BBbb", meta, pos)
+            pos += 4
+            self.mod_x.append(cur_x)
+            self.mod_w.append(w)
+            self.mod_h.append(h)
+            self.mod_ox.append(ox)
+            self.mod_oy.append(oy)
+            cur_x += w
+
+        if pos + 2 <= len(meta):
+            n_anims = meta[pos]
+            pos += 2  # n_anims + total_aframes
+            for _ in range(n_anims):
+                if pos >= len(meta):
+                    break
+                cnt = meta[pos]
+                pos += 1
+                self.anim_nframes.append(cnt)
+                self.anim_first.append(len(self.aframe_mod))
+                for _k in range(cnt):
+                    if pos + 5 > len(meta):
+                        break
+                    mid = meta[pos]
+                    dur = (meta[pos + 2] + 5) // 6
+                    fl = meta[pos + 3]
+                    pos += 5
+                    self.aframe_mod.append(mid)
+                    self.aframe_dur.append(dur)
+                    self.aframe_flags.append(fl)
+
+        # Entries 1..N: one horizontal PNG strip per palette
+        for blob in entries[1:]:
+            if blob:
+                img = QtGui.QImage.fromData(blob, "PNG")
+                if not img.isNull():
+                    self.atlas_images.append(img.convertToFormat(QtGui.QImage.Format_ARGB32))
+
+        self.frame_nmod = [1] * self.num_modules
+
+    @property
+    def num_palettes(self) -> int:
+        return len(self.atlas_images)
+
+    @property
+    def num_frames(self) -> int:
+        return self.num_anims if self.num_anims > 0 else self.num_modules
+
+    @property
+    def num_anims(self) -> int:
+        return len(self.anim_nframes)
+
+    def render_module(self, mod_idx: int, pal_idx: int = 0, use_alpha_map: bool = True) -> QtGui.QImage:
+        if not (0 <= mod_idx < self.num_modules) or not self.atlas_images:
+            return QtGui.QImage()
+        pal_idx = max(0, min(pal_idx, len(self.atlas_images) - 1))
+        key = (mod_idx, pal_idx)
+        if key in self._mod_cache:
+            return self._mod_cache[key]
+        w, h = self.mod_w[mod_idx], self.mod_h[mod_idx]
+        if w <= 0 or h <= 0:
+            return QtGui.QImage()
+        img = self.atlas_images[pal_idx].copy(self.mod_x[mod_idx], 0, w, h)
+        self._mod_cache[key] = img
+        return img
+
+    def render_frame(self, frame_idx: int, pal_idx: int = 0, use_alpha_map: bool = True) -> tuple[QtGui.QImage, int, int]:
+        if self.num_anims > 0 and 0 <= frame_idx < self.num_anims:
+            info = self.get_anim_frame_info(frame_idx, 0)
+            if info is not None:
+                mod_id, _dur, _ox, _oy, fl = info
+                img = self.render_module(mod_id, pal_idx)
+                if not img.isNull() and fl:
+                    t = {192: 1, 128: 2, 64: 3}.get(fl & 0xFF, 0)
+                    if t:
+                        img = _apply_j2me_transform(img, t)
+                return img, 0, 0
+        if 0 <= frame_idx < self.num_modules:
+            return self.render_module(frame_idx, pal_idx), 0, 0
+        return QtGui.QImage(), 0, 0
+
+    def paint_frame_at(self, painter: QtGui.QPainter, frame_idx: int, x: int, y: int, pal_idx: int = 0, use_alpha_map: bool = True) -> None:
+        img, ox, oy = self.render_frame(frame_idx, pal_idx=pal_idx)
+        if not img.isNull():
+            painter.drawImage(x + ox, y + oy, img)
+
+    def get_anim_frame_info(self, anim_idx: int, step_idx: int) -> tuple[int, int, int, int, int] | None:
+        if not (0 <= anim_idx < self.num_anims):
+            return None
+        cnt = self.anim_nframes[anim_idx]
+        if cnt <= 0:
+            return None
+        idx = self.anim_first[anim_idx] + (step_idx % cnt)
+        if idx >= len(self.aframe_mod):
+            return None
+        return (self.aframe_mod[idx], self.aframe_dur[idx], 0, 0, self.aframe_flags[idx])
+
+    def render_text(
+        self,
+        text_bytes: bytes,
+        glyph_map: bytes | None = None,
+        base_pal: int = 0,
+        line_spacing: int | None = None,
+        char_spacing: int = 0,
+        max_width: int = 0,
+    ) -> QtGui.QImage:
+        if self.num_modules == 0 or not self.atlas_images:
+            return QtGui.QImage()
+        space_w = self.mod_w[0] + self.mod_ox[0]
+        line_h = max(1, self.mod_h[0])
+        step_y = line_h + (2 if line_spacing is None else line_spacing)
+        base_ox0 = self.mod_ox[0]
+        pal_idx = max(0, min(base_pal, len(self.atlas_images) - 1))
+
+        draws: list[tuple[int, int, int]] = []
+        x, y = 0, 0
+        for ch in text_bytes:
+            if ch == 32:
+                x += space_w
+                if max_width > 0 and x >= max_width:
+                    x, y = 0, y + step_y
+                continue
+            if ch in (10, 42):
+                x, y = 0, y + step_y
+                continue
+            if ch < 32:
+                continue
+            if 97 <= ch <= 122:
+                ch = ch - 97 + 65
+            glyph = ch - 32
+            if not (0 <= glyph < self.num_modules):
+                continue
+            adv = max(1, self.mod_w[glyph] - self.mod_ox[glyph] + base_ox0 + char_spacing)
+            if max_width > 0 and x > 0 and x + adv > max_width:
+                x, y = 0, y + step_y
+            draws.append((glyph, x - self.mod_ox[glyph], y - self.mod_oy[glyph]))
+            x += adv
+
+        if not draws:
+            return QtGui.QImage()
+        min_x = min(d[1] for d in draws)
+        min_y = min(d[2] for d in draws)
+        max_x = max(d[1] + self.mod_w[d[0]] for d in draws)
+        max_y = max(d[2] + self.mod_h[d[0]] for d in draws)
+        canvas = QtGui.QImage(max(1, max_x - min_x + 4), max(1, max_y - min_y + 4), QtGui.QImage.Format_ARGB32)
+        canvas.fill(0)
+        p = QtGui.QPainter(canvas)
+        for gid, gx, gy in draws:
+            m_img = self.render_module(gid, pal_idx)
+            if not m_img.isNull():
+                p.drawImage(gx - min_x + 2, gy - min_y + 2, m_img)
+        p.end()
+        return canvas
+
+
+def load_legacy_sprite(data: bytes) -> BBD1LegacySprite | BBD1PngStripSprite:
+    """Auto-detect between 6230i PNG-strip sub-container sprites and N80 indexed .bsprite."""
+    if len(data) >= 14:
+        n_off = struct.unpack_from("<H", data, 0)[0]
+        hdr = 2 + n_off * 4
+        if 3 <= n_off <= 64 and hdr < len(data):
+            off1 = hdr + struct.unpack_from("<I", data, 6)[0]
+            if off1 + 8 <= len(data) and data[off1 : off1 + 8] == b"\x89PNG\r\n\x1a\n":
+                return BBD1PngStripSprite(data)
+    return BBD1LegacySprite(data)

@@ -30,7 +30,7 @@ class BlockPalettePickerWidget(QtWidgets.QWidget):
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
-        self._is_legacy: bool = False
+
         self._colors: list[int] = []
         self._selected_idx: int = 0
         self._swatch_size: int = 22
@@ -205,6 +205,8 @@ class BlocksBrowserTab(QtWidgets.QWidget):
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
+        self._is_legacy: bool = False
+        self._legacy_source: tuple[str, int] = ("/bsprite", -1)
         self._brick_sprite: BBD1Sprite | None = None
         self._dice_sprite: BBD1Sprite | None = None
         self._suit_sprite: BBD1Sprite | None = None
@@ -342,12 +344,18 @@ class BlocksBrowserTab(QtWidgets.QWidget):
         dice_sprite: BBD1Sprite | None,
         suit_sprite: BBD1Sprite | None,
         is_legacy: bool = False,
+        legacy_source: tuple[str, int] = ("/bsprite", -1),
     ) -> None:
         self._is_legacy = is_legacy
+        self._legacy_source = legacy_source
         self._brick_sprite = brick_sprite
         self._dice_sprite = dice_sprite
         self._suit_sprite = suit_sprite
-        self.left_box.setTitle("Blocks (/sprite_bricks.bsprite)" if is_legacy else "Blocks (/si[2] + /smg)")
+        if is_legacy:
+            arch, ent = legacy_source
+            self.left_box.setTitle(f"Blocks ({arch}[{ent}])" if ent >= 0 else "Blocks (/sprite_bricks.bsprite)")
+        else:
+            self.left_box.setTitle("Blocks (/si[2] + /smg)")
         self._populate_block_list(select_block_id=self._selected_block_id)
 
     def _classify_and_target(
@@ -355,8 +363,10 @@ class BlocksBrowserTab(QtWidgets.QWidget):
     ) -> tuple[str, BBD1Sprite | None, tuple[str, int, str, int] | None, str]:
         if self._is_legacy:
             f_idx = legacy_brick_frame_index(block_id)
+            arch, ent = self._legacy_source
             mode = "Animations" if (self._brick_sprite is not None and self._brick_sprite.num_anims > 0) else "Modules"
-            return "si2", self._brick_sprite, ("/bsprite", -1, mode, f_idx), f"/sprite_bricks.bsprite anim {f_idx}"
+            lbl = f"{arch}[{ent}] anim {f_idx}" if ent >= 0 else f"/sprite_bricks.bsprite anim {f_idx}"
+            return "si2", self._brick_sprite, (arch, ent, mode, f_idx), lbl
         if block_id == 24:
             return "minigame", self._dice_sprite, ("/smg", 3, "Frames", 0), "Dice halves (frames 0..5)"
         if block_id == 22:

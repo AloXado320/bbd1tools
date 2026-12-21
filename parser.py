@@ -32,6 +32,11 @@ KNOWN_ARCHIVES: tuple[str, ...] = (
     "/sb",
     "/sl",
     "/bg",
+    "/r0",
+    "/r1",
+    "/r2",
+    "/r6",
+    "/r7",
 )
 
 
