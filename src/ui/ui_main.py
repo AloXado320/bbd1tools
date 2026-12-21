@@ -11,7 +11,9 @@ from src.bbd1_legacy_codec import (
     compose_3220_bg,
     compose_legacy_bg,
     pair_motol6_sprites,
+    read_e310_brick_merge_table,
     read_e370_brick_merge_table,
+    read_e310_i_archive,
     read_levels_dat,
     read_motol6_i_archive,
     read_pak_bytes,
@@ -51,6 +53,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._is_legacy_motol6: bool = False
         self._is_legacy_3220: bool = False
         self._is_legacy_c380: bool = False
+        self._is_legacy_e310: bool = False
         self._packed_levels: list[bytes] = []
         self._legacy_bsprite_names: list[str] = []
         self._legacy_str_files: dict[str, bytes] = {}
@@ -306,6 +309,15 @@ class MainWindow(QtWidgets.QMainWindow):
         bgs: dict[int, QtGui.QImage] = {}
         if self.jar_session is None:
             return bgs
+        if self._is_legacy_e310:
+            i_entries = self.archive_buffers.get("/i", [])
+            if len(i_entries) > 1 and i_entries[1]:
+                img = QtGui.QImage.fromData(i_entries[1], "PNG")
+                if not img.isNull():
+                    bg_img = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+                    for loc in range(6):
+                        bgs[loc] = bg_img
+            return bgs
         if self._is_legacy_c380:
             fc = self.archive_buffers.get("/file.c", [])
             for loc in range(5):
@@ -417,6 +429,23 @@ class MainWindow(QtWidgets.QMainWindow):
         return bgs
 
     def _reload_level_visuals(self) -> None:
+        if self._is_legacy_e310:
+            l_entries = self.archive_buffers.get("/levels.dat", [])
+            brick_sp = self._safe_load_legacy_packed_sprite("/s", 22)
+            if brick_sp is not None and hasattr(brick_sp, "merge_subsprites") and self.jar_session is not None:
+                d_name = self.jar_session.resolve_name("/d")
+                if d_name is not None:
+                    tbl = read_e310_brick_merge_table(self.jar_session.read_file(d_name))
+                    others = [self._safe_load_legacy_packed_sprite("/s", 23 + i) for i in range(3)]
+                    brick_sp.merge_subsprites(tbl, others)
+            bw = brick_sp.mod_w[0] if (brick_sp is not None and brick_sp.num_modules > 0) else 10
+            bh = brick_sp.mod_h[0] if (brick_sp is not None and brick_sp.num_modules > 0) else 5
+            bgs = self._load_bg_images()
+            self.level_tab.load_data(
+                l_entries, brick_sp, None, None, None, bgs, is_legacy=True, brick_size=(bw, bh)
+            )
+            self.blocks_tab.load_data(brick_sp, None, None, is_legacy=True, legacy_source=("/s", 22))
+            return
         if self._is_legacy_c380:
             l_entries = self.archive_buffers.get("/levels.dat", [])
             fc = self.archive_buffers.get("/file.c", [])
@@ -524,6 +553,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.blocks_tab.load_data(brick_sp, dice_sp, suit_sp, is_legacy=False)
 
     def _reload_strings(self) -> None:
+        if self._is_legacy_e310:
+            fonts = {}
+            for fid, idx in ((0, 30), (1, 32), (2, 33)):
+                sp = self._safe_load_legacy_packed_sprite("/s", idx)
+                if sp is not None:
+                    fonts[fid] = sp
+            self.string_tab.load_data([], fonts, None, is_legacy=True, legacy_str_files=self._legacy_str_files)
+            return
         if self._is_legacy_concat:
             fonts = {}
             for fid, idx in ((1, 3), (2, 4), (0, 4)):
@@ -579,10 +616,19 @@ class MainWindow(QtWidgets.QMainWindow):
                 and self.jar_session.resolve_name("/l1") is not None
                 and self.jar_session.resolve_name("/l3") is not None
             )
+            self._is_legacy_e310 = (
+                has_levels_dat
+                and not self._is_legacy_pak
+                and not self._is_legacy_concat
+                and self.jar_session.resolve_name("/s") is not None
+                and self.jar_session.resolve_name("/i") is not None
+                and self.jar_session.resolve_name("/d") is not None
+            )
             self._is_legacy_motol6 = (
                 has_levels_dat
                 and not self._is_legacy_pak
                 and not self._is_legacy_concat
+                and not self._is_legacy_e310
                 and self.jar_session.resolve_name("/s") is not None
                 and self.jar_session.resolve_name("/i") is not None
             )
@@ -605,14 +651,27 @@ class MainWindow(QtWidgets.QMainWindow):
             self._is_legacy = (
                 has_levels_dat or self._is_legacy_packed or self._is_legacy_pak
                 or self._is_legacy_concat or self._is_legacy_motol6 or self._is_legacy_3220
-                or self._is_legacy_c380
+                or self._is_legacy_c380 or self._is_legacy_e310
             )
             self._packed_levels = []
             self._legacy_bsprite_names = []
             self._legacy_str_files = {}
             self.dirty = False
 
-            if self._is_legacy_c380:
+            if self._is_legacy_e310:
+                self.archive_buffers = {}
+                self.archive_buffers["/levels.dat"] = read_levels_dat(self.jar_session.read_file("/levels.dat"))
+                self.archive_buffers["/s"] = pair_motol6_sprites(read_archive_bytes(self.jar_session.read_file("/s")))
+                self.archive_buffers["/i"] = read_e310_i_archive(self.jar_session.read_file("/i"))
+                for name in sorted(self.jar_session.list_files()):
+                    if name.lower().endswith(".str"):
+                        self._legacy_str_files[name] = self.jar_session.read_file(name)
+                self.archive_tab.load_archives(self.archive_buffers)
+                self.images_tab.load_jar(self.jar_session)
+                self.sprite_tab.load_archives(self.archive_buffers, is_legacy=True)
+                l_count = len(self.archive_buffers.get("/levels.dat", []))
+                tag = "Legacy E310"
+            elif self._is_legacy_c380:
                 self.archive_buffers = {}
                 self.archive_buffers["/levels.dat"] = read_levels_dat(self.jar_session.read_file("/levels.dat"))
                 self.archive_buffers["/file.c"] = split_c380_file_c(self.jar_session.read_file("/file.c"))
@@ -760,7 +819,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not out_path:
             return
 
-        if self._is_legacy_c380:
+        if self._is_legacy_c380 or self._is_legacy_e310:
             if "/levels.dat" in self.archive_buffers:
                 self.jar_session.write_file("/levels.dat", write_levels_dat(self.archive_buffers["/levels.dat"]))
             for name, raw in self._legacy_str_files.items():

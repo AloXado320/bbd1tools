@@ -385,6 +385,29 @@ def read_e370_brick_merge_table(d_raw: bytes) -> bytes:
     return d_raw[6457 : 6457 + 27] if len(d_raw) >= 6457 + 27 else b""
 
 
+E310_I_OFFSETS: tuple[int, ...] = (
+    0, 965, 5478, 5610, 5742, 6472, 7183, 7328, 7448, 7569, 7689, 7808, 7931, 18802,
+)
+E310_I_LENGTHS: tuple[int, ...] = (
+    965, 4513, 132, 132, 730, 711, 145, 120, 121, 120, 119, 123, 10871, 92,
+)
+
+
+def read_e310_i_archive(raw: bytes) -> list[bytes]:
+    """Slice Samsung SGH-E310 /i raw PNG pack using static g.h / g.e tables."""
+    out: list[bytes] = []
+    n = len(raw)
+    for off, length in zip(E310_I_OFFSETS, E310_I_LENGTHS):
+        out.append(raw[off : off + length] if 0 <= off and off + length <= n else b"")
+    return out
+
+
+def read_e310_brick_merge_table(d_raw: bytes) -> bytes:
+    """Extract the 27-byte brick sprite merge table (g.i) from /d in SGH-E310."""
+    # 10 AudioClips (8662) + 256 shorts (512) + b[8][2] (16) + a[8][2] (16) + j[5] (5) = 9211
+    return d_raw[9211 : 9211 + 27] if len(d_raw) >= 9211 + 27 else b""
+
+
 MOTOL6_BRICK_MERGE_TABLE: bytes = bytes(
     [1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 3, 1, 0, 0, 0, 0, 2, 2, 2, 3, 0, 3, 2]
 )
