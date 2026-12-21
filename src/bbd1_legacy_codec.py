@@ -385,6 +385,37 @@ def read_e370_brick_merge_table(d_raw: bytes) -> bytes:
     return d_raw[6457 : 6457 + 27] if len(d_raw) >= 6457 + 27 else b""
 
 
+def split_concatenated_legacy_sprites(raw: bytes) -> list[bytes]:
+    """Split a raw stream of back-to-back BBD1 Legacy v1 sprites (Nokia 6111 /l0../l4)."""
+    out: list[bytes] = []
+    pos = 0
+    n = len(raw)
+    while pos + 8 <= n:
+        start = pos
+        try:
+            pos += 4  # data_format (2) + reserved (2)
+            num_pals = raw[pos]
+            c_cnt = raw[pos + 1]
+            pos += 2
+            num_colors = 256 if c_cnt == 0 else c_cnt
+            pos += num_pals * num_colors * 2
+            num_mods = struct.unpack_from("<H", raw, pos)[0]
+            pos += 2 + num_mods * 4
+            for _ in range(num_mods):
+                blen = struct.unpack_from("<H", raw, pos)[0]
+                pos += 2 + blen
+            num_af = struct.unpack_from("<H", raw, pos)[0]
+            pos += 2 + num_af * 4
+            num_an = struct.unpack_from("<H", raw, pos)[0]
+            pos += 2 + num_an * 4
+            if pos > n or pos <= start:
+                break
+            out.append(raw[start:pos])
+        except Exception:
+            break
+    return out
+
+
 def compose_legacy_bg(left_sp, right_sp) -> QtGui.QImage:
     """Stitch /bg0X.bsprite (left strips) + /bg1X.bsprite (right strips) into one QImage."""
     if left_sp is None:
