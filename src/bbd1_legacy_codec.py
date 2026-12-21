@@ -471,9 +471,22 @@ def build_motol6_text_bin(entries: list[bytes]) -> bytes:
 
 
 def compose_3220_bg(bg_sp, pal_idx: int) -> QtGui.QImage:
-    """Assemble Nokia 3220 background from /d[1] (2 modules mirrored horizontally)."""
+    """Assemble Nokia 3220 / 128x128 background from /d[1] (5 horizontal strips or 2 mirrored modules)."""
     if bg_sp is None or bg_sp.num_modules < 2:
         return QtGui.QImage()
+    if bg_sp.num_modules >= 5:
+        strips = [bg_sp.render_module(i, pal_idx) for i in range(5)]
+        if any(s.isNull() for s in strips):
+            return QtGui.QImage()
+        canvas = QtGui.QImage(sum(s.width() for s in strips), max(s.height() for s in strips), QtGui.QImage.Format_ARGB32)
+        canvas.fill(0xFF181B22)
+        p = QtGui.QPainter(canvas)
+        x = 0
+        for s in strips:
+            p.drawImage(x, 0, s)
+            x += s.width()
+        p.end()
+        return canvas
     m0 = bg_sp.render_module(0, pal_idx)
     m1 = bg_sp.render_module(1, pal_idx)
     if m0.isNull() or m1.isNull():
@@ -547,6 +560,9 @@ def split_concatenated_legacy_sprites(raw: bytes) -> list[bytes]:
     while pos + 8 <= n:
         start = pos
         try:
+            fmt = struct.unpack_from("<H", raw, pos)[0]
+            if fmt not in (512, 1024, 5632, 9985, 22018):
+                break
             pos += 4  # data_format (2) + reserved (2)
             num_pals = raw[pos]
             c_cnt = raw[pos + 1]

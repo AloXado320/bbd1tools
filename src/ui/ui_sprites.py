@@ -191,7 +191,7 @@ class SpriteViewerTab(QtWidgets.QWidget):
         )
 
         try:
-            if self._is_legacy and archive_name.lower() == "/file.c":
+            if self._is_legacy and arch.lower() == "/file.c":
                 meta_idx = C380_SPRITE_META_MAP.get(entry_idx, -1)
                 meta_blob = payloads[meta_idx] if 0 <= meta_idx < len(payloads) else b""
                 sp = BBD1FileCSprite(payloads[entry_idx], meta_blob)

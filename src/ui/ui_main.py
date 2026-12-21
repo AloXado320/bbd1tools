@@ -687,7 +687,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.archive_buffers = {}
                 self.archive_buffers["/l"] = read_levels_dat(self.jar_session.read_file("/l"))
                 d_raw = self.jar_session.read_file("/d")
-                self.archive_buffers["/d"] = split_concatenated_legacy_sprites(d_raw[:5895])
+                self.archive_buffers["/d"] = split_concatenated_legacy_sprites(d_raw)
                 for sname in ("/gm", "/mn", "/g", "/b", "/b1", "/b2", "/cs", "/spl"):
                     actual = self.jar_session.resolve_name(sname)
                     if actual is not None:
