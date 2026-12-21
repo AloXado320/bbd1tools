@@ -15,12 +15,13 @@ from src.bbd1_legacy_codec import (
     read_levels_dat,
     read_motol6_i_archive,
     read_pak_bytes,
+    split_c380_file_c,
     split_concatenated_legacy_sprites,
     write_levels_dat,
     write_pak_bytes,
 )
 from src.jar_io import JarSession
-from src.sprite_loader import BBD1Sprite, load_legacy_sprite
+from src.sprite_loader import BBD1FileCSprite, BBD1Sprite, load_legacy_sprite
 from src.ui.ui_archive import ArchiveManagerTab
 from src.ui.ui_blocks import BlocksBrowserTab
 from src.ui.ui_images import RootImagesTab
@@ -49,6 +50,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._is_legacy_concat: bool = False
         self._is_legacy_motol6: bool = False
         self._is_legacy_3220: bool = False
+        self._is_legacy_c380: bool = False
         self._packed_levels: list[bytes] = []
         self._legacy_bsprite_names: list[str] = []
         self._legacy_str_files: dict[str, bytes] = {}
@@ -304,6 +306,16 @@ class MainWindow(QtWidgets.QMainWindow):
         bgs: dict[int, QtGui.QImage] = {}
         if self.jar_session is None:
             return bgs
+        if self._is_legacy_c380:
+            fc = self.archive_buffers.get("/file.c", [])
+            for loc in range(5):
+                if loc < len(fc) and fc[loc]:
+                    img = QtGui.QImage.fromData(fc[loc], "PNG")
+                    if not img.isNull():
+                        bgs[loc] = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+            if 0 in bgs:
+                bgs[5] = bgs[0]
+            return bgs
         if self._is_legacy_3220:
             bg_sp = self._safe_load_legacy_packed_sprite("/d", 1)
             if bg_sp is not None:
@@ -405,6 +417,20 @@ class MainWindow(QtWidgets.QMainWindow):
         return bgs
 
     def _reload_level_visuals(self) -> None:
+        if self._is_legacy_c380:
+            l_entries = self.archive_buffers.get("/levels.dat", [])
+            fc = self.archive_buffers.get("/file.c", [])
+            brick_sp = None
+            if len(fc) > 56 and fc[15] and fc[56]:
+                brick_sp = BBD1FileCSprite(fc[15], fc[56])
+            bw = brick_sp.mod_w[0] if (brick_sp is not None and brick_sp.num_modules > 0) else 10
+            bh = brick_sp.mod_h[0] if (brick_sp is not None and brick_sp.num_modules > 0) else 5
+            bgs = self._load_bg_images()
+            self.level_tab.load_data(
+                l_entries, brick_sp, None, None, None, bgs, is_legacy=True, brick_size=(bw, bh)
+            )
+            self.blocks_tab.load_data(brick_sp, None, None, is_legacy=True, legacy_source=("/file.c", 15))
+            return
         if self._is_legacy_3220:
             l_entries = self.archive_buffers.get("/l", [])
             brick_sp = self._safe_load_legacy_packed_sprite("/gm", 0)
@@ -566,6 +592,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 and self.jar_session.resolve_name("/gm") is not None
                 and self.jar_session.resolve_name("/d") is not None
             )
+            self._is_legacy_c380 = (
+                has_levels_dat
+                and self.jar_session.resolve_name("/file.c") is not None
+            )
             self._is_legacy_packed = (
                 not has_levels_dat
                 and not self._is_legacy_3220
@@ -575,13 +605,26 @@ class MainWindow(QtWidgets.QMainWindow):
             self._is_legacy = (
                 has_levels_dat or self._is_legacy_packed or self._is_legacy_pak
                 or self._is_legacy_concat or self._is_legacy_motol6 or self._is_legacy_3220
+                or self._is_legacy_c380
             )
             self._packed_levels = []
             self._legacy_bsprite_names = []
             self._legacy_str_files = {}
             self.dirty = False
 
-            if self._is_legacy_3220:
+            if self._is_legacy_c380:
+                self.archive_buffers = {}
+                self.archive_buffers["/levels.dat"] = read_levels_dat(self.jar_session.read_file("/levels.dat"))
+                self.archive_buffers["/file.c"] = split_c380_file_c(self.jar_session.read_file("/file.c"))
+                for name in sorted(self.jar_session.list_files()):
+                    if name.lower().endswith(".str"):
+                        self._legacy_str_files[name] = self.jar_session.read_file(name)
+                self.archive_tab.load_archives(self.archive_buffers)
+                self.images_tab.load_jar(self.jar_session)
+                self.sprite_tab.load_archives(self.archive_buffers, is_legacy=True)
+                l_count = len(self.archive_buffers.get("/levels.dat", []))
+                tag = "Legacy C380"
+            elif self._is_legacy_3220:
                 self.archive_buffers = {}
                 self.archive_buffers["/l"] = read_levels_dat(self.jar_session.read_file("/l"))
                 d_raw = self.jar_session.read_file("/d")
@@ -717,7 +760,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if not out_path:
             return
 
-        if self._is_legacy_3220:
+        if self._is_legacy_c380:
+            if "/levels.dat" in self.archive_buffers:
+                self.jar_session.write_file("/levels.dat", write_levels_dat(self.archive_buffers["/levels.dat"]))
+            for name, raw in self._legacy_str_files.items():
+                self.jar_session.write_file(name, raw)
+        elif self._is_legacy_3220:
             if "/l" in self.archive_buffers:
                 self.jar_session.write_file("/l", write_levels_dat(self.archive_buffers["/l"]))
         elif self._is_legacy_motol6:

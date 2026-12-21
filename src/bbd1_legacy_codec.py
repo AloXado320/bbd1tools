@@ -488,6 +488,34 @@ def parse_3220_t_file(raw: bytes) -> list[bytes]:
     return out
 
 
+C380_FILE_C_OFFSETS: tuple[int, ...] = (
+    0, 1715, 4127, 5663, 7809, 9387, 10390, 11811, 12035, 12752, 12918, 13787, 14536, 15552,
+    16388, 17170, 18277, 18456, 18690, 18836, 19584, 20034, 20350, 21140, 21365, 22238, 22747,
+    23154, 23583, 24138, 24600, 25117, 25536, 26100, 26629, 26848, 27337, 27516, 27770, 27929,
+    28175, 28803, 28983, 33238, 33959, 34763, 35041, 36050, 36496, 37414, 38209, 38762, 38891,
+    38945, 38969, 38981, 38999, 39349, 39373, 39431, 39469, 39643, 39825, 39873, 39885, 39897,
+    39937, 39949, 39973, 39997, 40027, 40051, 40081, 40441, 40801, 40879, 40943, 41009, 41075,
+    41141, 41207, 41273,
+)
+
+C380_SPRITE_META_MAP: dict[int, int] = {
+    7: 52, 15: 56, 19: 60, 20: 61, 21: 62, 22: 63, 23: 64, 33: 65,
+    34: 67, 35: 66, 36: 68, 37: 69, 38: 71, 39: 70, 40: 53,
+    43: 72, 44: 73, 45: 74, 46: 76, 47: 77, 48: 78, 49: 79, 50: 80,
+}
+
+
+def split_c380_file_c(raw: bytes) -> list[bytes]:
+    """Slice Motorola C380 /file.c using the static g.h offset table."""
+    out: list[bytes] = []
+    n = len(raw)
+    for i in range(len(C380_FILE_C_OFFSETS) - 1):
+        s = C380_FILE_C_OFFSETS[i]
+        e = C380_FILE_C_OFFSETS[i + 1]
+        out.append(raw[s:e] if 0 <= s <= e <= n else b"")
+    return out
+
+
 def split_concatenated_legacy_sprites(raw: bytes) -> list[bytes]:
     """Split a raw stream of back-to-back BBD1 Legacy v1 sprites (Nokia 6111 /l0../l4)."""
     out: list[bytes] = []

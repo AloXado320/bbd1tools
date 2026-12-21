@@ -1630,6 +1630,132 @@ class BBD1PakSprite:
         return canvas
 
 
+# ---------------------------------------------------------------------------
+# BBD1 Legacy /file.c Sprite (Motorola C380 / a.java)
+# ---------------------------------------------------------------------------
+
+class BBD1FileCSprite:
+    """Parser & renderer for Motorola C380 /file.c PNG + metadata pairs."""
+
+    def __init__(self, img_blob: bytes, meta_blob: bytes = b"") -> None:
+        self.raw_data = img_blob
+        self.alpha_map = None
+        self.bs_flags: int = FLAG_BS_PNG_ATLAS
+        self.data_format: int = 0
+        self.num_colors: int = 0
+        self.palettes: list[list[int]] = []
+
+        self.num_modules: int = 0
+        self.mod_x: list[int] = []
+        self.mod_y: list[int] = []
+        self.mod_w: list[int] = []
+        self.mod_h: list[int] = []
+        self.mod_ox: list[int] = []
+        self.mod_oy: list[int] = []
+
+        self.aframes_raw: bytes = b""
+        self.anim_nframes: list[int] = []
+        self.anim_first: list[int] = []
+        self.frame_nmod: list[int] = []
+
+        img = QtGui.QImage.fromData(img_blob, "PNG")
+        self.atlas: QtGui.QImage = img.convertToFormat(QtGui.QImage.Format_ARGB32) if not img.isNull() else QtGui.QImage()
+        self._mod_cache: dict[int, QtGui.QImage] = {}
+        self._parse_meta(meta_blob)
+
+    def _parse_meta(self, meta: bytes) -> None:
+        if not meta:
+            if not self.atlas.isNull():
+                self.num_modules = 1
+                self.mod_x, self.mod_y = [0], [0]
+                self.mod_w, self.mod_h = [self.atlas.width()], [self.atlas.height()]
+                self.mod_ox, self.mod_oy = [0], [0]
+                self.frame_nmod = [1]
+            return
+        pos = 0
+        s = struct.unpack_from("<H", meta, pos)[0]
+        pos += 2
+        self.num_modules = s // 4
+        for i in range(self.num_modules):
+            w, h, ox, oy = struct.unpack_from("<BBbb", meta, pos + i * 4)
+            self.mod_w.append(w)
+            self.mod_h.append(h)
+            self.mod_ox.append(ox)
+            self.mod_oy.append(oy)
+        pos += s
+
+        s2 = struct.unpack_from("<H", meta, pos)[0]
+        pos += 2
+        for i in range(0, s2 - 1, 2):
+            self.anim_nframes.append(meta[pos + i])
+            self.anim_first.append(meta[pos + i + 1])
+        pos += s2
+
+        n6 = struct.unpack_from("<H", meta, pos)[0]
+        pos += 2
+        self.aframes_raw = meta[pos : pos + n6]
+        pos += n6
+
+        for i in range(self.num_modules):
+            if pos + 2 <= len(meta):
+                self.mod_x.append(meta[pos])
+                self.mod_y.append(meta[pos + 1])
+                pos += 2
+            else:
+                self.mod_x.append(0)
+                self.mod_y.append(0)
+        self.frame_nmod = [1] * self.num_modules
+
+    @property
+    def num_palettes(self) -> int:
+        return 1 if not self.atlas.isNull() else 0
+
+    @property
+    def num_frames(self) -> int:
+        return self.num_anims if self.num_anims > 0 else self.num_modules
+
+    @property
+    def num_anims(self) -> int:
+        return len(self.anim_nframes)
+
+    def render_module(self, mod_idx: int, pal_idx: int = 0, use_alpha_map: bool = True) -> QtGui.QImage:
+        if self.atlas.isNull() or not (0 <= mod_idx < self.num_modules):
+            return QtGui.QImage()
+        if mod_idx in self._mod_cache:
+            return self._mod_cache[mod_idx]
+        w, h = self.mod_w[mod_idx], self.mod_h[mod_idx]
+        if w <= 0 or h <= 0:
+            return QtGui.QImage()
+        img = self.atlas.copy(self.mod_x[mod_idx], self.mod_y[mod_idx], w, h)
+        self._mod_cache[mod_idx] = img
+        return img
+
+    def render_frame(self, frame_idx: int, pal_idx: int = 0, use_alpha_map: bool = True) -> tuple[QtGui.QImage, int, int]:
+        if self.num_anims > 0 and 0 <= frame_idx < self.num_anims:
+            info = self.get_anim_frame_info(frame_idx, 0)
+            if info is not None:
+                return self.render_module(info[0], pal_idx), 0, 0
+        if 0 <= frame_idx < self.num_modules:
+            return self.render_module(frame_idx, pal_idx), 0, 0
+        return QtGui.QImage(), 0, 0
+
+    def paint_frame_at(self, painter: QtGui.QPainter, frame_idx: int, x: int, y: int, pal_idx: int = 0, use_alpha_map: bool = True) -> None:
+        img, ox, oy = self.render_frame(frame_idx, pal_idx=pal_idx)
+        if not img.isNull():
+            painter.drawImage(x + ox, y + oy, img)
+
+    def get_anim_frame_info(self, anim_idx: int, step_idx: int) -> tuple[int, int, int, int, int] | None:
+        if not (0 <= anim_idx < self.num_anims):
+            return None
+        cnt = self.anim_nframes[anim_idx]
+        if cnt <= 0:
+            return None
+        off = (self.anim_first[anim_idx] + (step_idx % cnt)) * 4
+        if off + 4 > len(self.aframes_raw):
+            return None
+        return (self.aframes_raw[off], self.aframes_raw[off + 1], 0, 0, self.aframes_raw[off + 2])
+
+
 def load_legacy_sprite(data: bytes):
     """Auto-detect between 6230i PNG-strip, SGH-E370 PAK-PNG, and N80 indexed .bsprite."""
     if len(data) >= 14:

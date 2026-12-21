@@ -3,7 +3,8 @@ from __future__ import annotations
 from Qt import QtCore, QtGui, QtWidgets
 
 from src.bbd1_codec import BBD1_KNOWN_ALPHA_PAIRS
-from src.sprite_loader import BBD1Sprite, load_legacy_sprite
+from src.bbd1_legacy_codec import C380_SPRITE_META_MAP
+from src.sprite_loader import BBD1FileCSprite, BBD1Sprite, load_legacy_sprite
 from src.ui.ui_archive import describe_archive_entry
 from src.ui.ui_images import ImagePreviewWidget
 
@@ -126,7 +127,7 @@ class SpriteViewerTab(QtWidgets.QWidget):
                 is_legacy
                 and low
                 in ("/bsprite", "/r2", "/r6", "/s.pak", "/f.pak", "/l0", "/l1", "/l2", "/l3", "/l4", "/s", "/ss",
-                    "/gm", "/d", "/mn", "/g", "/b", "/b1", "/b2", "/cs", "/spl")
+                    "/gm", "/d", "/mn", "/g", "/b", "/b1", "/b2", "/cs", "/spl", "/file.c")
             ) or (
                 not is_legacy and low in SPRITE_ARCHIVES
             ):
@@ -152,7 +153,9 @@ class SpriteViewerTab(QtWidgets.QWidget):
         for idx, blob in enumerate(payloads):
             if not blob or idx in alpha_targets:
                 continue
-            if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+            if logical == "file.c" and idx >= 52:
+                continue
+            if logical != "file.c" and blob.startswith(b"\x89PNG\r\n\x1a\n"):
                 continue
             if not self._is_legacy and logical == "d1" and idx in (7, 8):
                 continue
@@ -188,7 +191,11 @@ class SpriteViewerTab(QtWidgets.QWidget):
         )
 
         try:
-            if self._is_legacy:
+            if self._is_legacy and archive_name.lower() == "/file.c":
+                meta_idx = C380_SPRITE_META_MAP.get(entry_idx, -1)
+                meta_blob = payloads[meta_idx] if 0 <= meta_idx < len(payloads) else b""
+                sp = BBD1FileCSprite(payloads[entry_idx], meta_blob)
+            elif self._is_legacy:
                 sp = load_legacy_sprite(payloads[entry_idx])
             else:
                 sp = BBD1Sprite(payloads[entry_idx], alpha_map=alpha_blob)
