@@ -323,6 +323,27 @@ class MainWindow(QtWidgets.QMainWindow):
                     img = QtGui.QImage.fromData(blob, "PNG")
                     if not img.isNull():
                         bgs[loc] = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+
+        if not bgs:
+            for loc in range(6):
+                strips: list[QtGui.QImage] = []
+                for i in range(6):
+                    strip_name = self.jar_session.resolve_name(f"/bg0{loc + 1}{i}")
+                    if strip_name is None:
+                        break
+                    s_img = QtGui.QImage.fromData(self.jar_session.read_file(strip_name), "PNG")
+                    if not s_img.isNull():
+                        strips.append(s_img.convertToFormat(QtGui.QImage.Format_ARGB32))
+                if len(strips) == 6:
+                    w = max(s.width() for s in strips)
+                    canvas = QtGui.QImage(w, 6 * 42, QtGui.QImage.Format_ARGB32)
+                    canvas.fill(0)
+                    p = QtGui.QPainter(canvas)
+                    for i, s_img in enumerate(strips):
+                        p.drawImage(0, i * 42, s_img)
+                    p.end()
+                    bgs[loc] = canvas
+
         return bgs
 
     def _reload_level_visuals(self) -> None:
