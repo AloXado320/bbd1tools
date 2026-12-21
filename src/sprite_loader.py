@@ -1396,8 +1396,242 @@ class BBD1PngStripSprite:
         return canvas
 
 
-def load_legacy_sprite(data: bytes) -> BBD1LegacySprite | BBD1PngStripSprite:
-    """Auto-detect between 6230i PNG-strip sub-container sprites and N80 indexed .bsprite."""
+# ---------------------------------------------------------------------------
+# BBD1 Legacy PAK Sprite (Samsung SGH-E370 / a_sghe370.java)
+# ---------------------------------------------------------------------------
+
+_E370_IDAT_HDR = bytes([73, 68, 65, 84, 120, 156, 1])
+_E370_IEND = bytes([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130])
+_E370_FONT_MAP = (
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 0, 3, 4, 0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    0, 0, 29, 0, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+    52, 53, 54, 55, 56, 57, 58, 0, 0, 0, 0, 0, 0, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+    46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 72, 59, 0, 0, 68, 0, 0, 71, 75,
+    62, 0, 0, 74, 61, 0, 0, 0, 64, 73, 60, 0, 0, 69, 0, 0, 76, 63, 0, 70, 0, 0, 67, 72, 59, 0, 0, 68,
+    0, 0, 71, 75, 62, 0, 0, 74, 61, 0, 0, 0, 64, 73, 60, 0, 0, 69, 0, 0, 76, 60, 0, 70, 0, 0, 0,
+)
+
+
+class BBD1PakSprite:
+    """Parser & renderer for SGH-E370 /s.pak & /f.pak sprites (a_sghe370.java)."""
+
+    def __init__(self, data: bytes) -> None:
+        self.raw_data = data
+        self.alpha_map = None
+        self.bs_flags: int = FLAG_BS_PNG_ATLAS
+        self.data_format: int = 0
+        self.num_colors: int = 0
+        self.palettes: list[list[int]] = []
+
+        self.num_modules: int = 0
+        self.mod_w: list[int] = []
+        self.mod_h: list[int] = []
+        self.mod_ox: list[int] = []
+        self.mod_oy: list[int] = []
+
+        self.aframe_mod: list[int] = []
+        self.aframe_dur: list[int] = []
+        self.aframe_flags: list[int] = []
+        self.anim_nframes: list[int] = []
+        self.anim_first: list[int] = []
+        self.frame_nmod: list[int] = []
+
+        self.images: list[list[QtGui.QImage]] = []
+        self._parse(data)
+
+    def _parse(self, data: bytes) -> None:
+        pos = 0
+        self.num_modules = struct.unpack_from("<H", data, pos)[0]
+        pos += 2
+        for _ in range(self.num_modules):
+            w, h, ox, oy = struct.unpack_from("<BBbb", data, pos)
+            pos += 4
+            self.mod_w.append(w)
+            self.mod_h.append(h)
+            self.mod_ox.append(ox)
+            self.mod_oy.append(oy)
+
+        n_anims = data[pos]
+        pos += 2  # n_anims + total_aframes
+        for _ in range(n_anims):
+            cnt = data[pos]
+            pos += 1
+            self.anim_nframes.append(cnt)
+            self.anim_first.append(len(self.aframe_mod))
+            for _k in range(cnt):
+                mid = data[pos]
+                dur = (data[pos + 2] + 5) // 6
+                fl = data[pos + 3]
+                pos += 5
+                self.aframe_mod.append(mid)
+                self.aframe_dur.append(dur)
+                self.aframe_flags.append(fl)
+
+        c = bytearray(data[pos:])
+        plte_len = struct.unpack_from(">I", c, 33)[0]
+        g_off = plte_len + 58
+        num_pals = c[g_off] + 1
+        mod_offs: list[int] = []
+        cur = g_off + 1 + (num_pals - 1) * (plte_len + 4)
+        for i in range(self.num_modules):
+            mod_offs.append(cur)
+            raw_len = (self.mod_w[i] + 1) * self.mod_h[i]
+            if raw_len & 1:
+                raw_len += 1
+            cur += (raw_len >> 1) + 12
+
+        self.images = []
+        for p_idx in range(num_pals):
+            if p_idx > 0:
+                p_off = g_off + 1 + (p_idx - 1) * (plte_len + 4)
+                c[41 : 41 + plte_len + 4] = c[p_off : p_off + plte_len + 4]
+            pal_imgs: list[QtGui.QImage] = []
+            for m_idx in range(self.num_modules):
+                w, h = self.mod_w[m_idx], self.mod_h[m_idx]
+                if w <= 0 or h <= 0:
+                    pal_imgs.append(QtGui.QImage())
+                    continue
+                n4 = (w + 1) * h
+                n5 = n4 + 11
+                n6 = mod_offs[m_idx]
+                png = bytearray(g_off + n5 + 24)
+                png[0:g_off] = c[0:g_off]
+                png[16:20] = struct.pack(">I", w)
+                png[20:24] = struct.pack(">I", h)
+                png[29:33] = c[n6 : n6 + 4]
+                png[g_off : g_off + 4] = struct.pack(">I", n5)
+                png[g_off + 4 : g_off + 11] = _E370_IDAT_HDR
+                png[g_off + 11 : g_off + 15] = struct.pack("<HH", n4 & 0xFFFF, (~n4) & 0xFFFF)
+                packed_len = (n4 + 1) >> 1
+                dst = g_off + 15
+                for b in c[n6 + 12 : n6 + 12 + packed_len]:
+                    png[dst] = (b >> 4) & 0xF
+                    png[dst + 1] = b & 0xF
+                    dst += 2
+                png[g_off + n5 + 4 : g_off + n5 + 12] = c[n6 + 4 : n6 + 12]
+                png[g_off + n5 + 12 : g_off + n5 + 24] = _E370_IEND
+                img = QtGui.QImage.fromData(bytes(png), "PNG")
+                pal_imgs.append(img.convertToFormat(QtGui.QImage.Format_ARGB32) if not img.isNull() else QtGui.QImage())
+            self.images.append(pal_imgs)
+        self.frame_nmod = [1] * self.num_modules
+
+    def merge_subsprites(self, merge_table: bytes, others: list[BBD1PakSprite | None]) -> None:
+        """Replicate g_sghe370.a(n, b, base_idx) to merge split sub-sprites into palette 0."""
+        if not self.images or not merge_table:
+            return
+        counters = [0] * (len(others) + 1)
+        for i, src_id in enumerate(merge_table):
+            if src_id > 0 and src_id <= len(others):
+                sp = others[src_id - 1]
+                k = counters[src_id]
+                if sp is not None and sp.images and k < len(sp.images[0]) and i < len(self.images[0]):
+                    self.images[0][i] = sp.images[0][k]
+                counters[src_id] = k + 1
+
+    @property
+    def num_palettes(self) -> int:
+        return len(self.images)
+
+    @property
+    def num_frames(self) -> int:
+        return self.num_anims if self.num_anims > 0 else self.num_modules
+
+    @property
+    def num_anims(self) -> int:
+        return len(self.anim_nframes)
+
+    def render_module(self, mod_idx: int, pal_idx: int = 0, use_alpha_map: bool = True) -> QtGui.QImage:
+        if not self.images or not (0 <= mod_idx < self.num_modules):
+            return QtGui.QImage()
+        pal_idx = max(0, min(pal_idx, len(self.images) - 1))
+        return self.images[pal_idx][mod_idx]
+
+    def render_frame(self, frame_idx: int, pal_idx: int = 0, use_alpha_map: bool = True) -> tuple[QtGui.QImage, int, int]:
+        if self.num_anims > 0 and 0 <= frame_idx < self.num_anims:
+            info = self.get_anim_frame_info(frame_idx, 0)
+            if info is not None:
+                return self.render_module(info[0], pal_idx), 0, 0
+        if 0 <= frame_idx < self.num_modules:
+            return self.render_module(frame_idx, pal_idx), 0, 0
+        return QtGui.QImage(), 0, 0
+
+    def paint_frame_at(self, painter: QtGui.QPainter, frame_idx: int, x: int, y: int, pal_idx: int = 0, use_alpha_map: bool = True) -> None:
+        img, ox, oy = self.render_frame(frame_idx, pal_idx=pal_idx)
+        if not img.isNull():
+            painter.drawImage(x + ox, y + oy, img)
+
+    def get_anim_frame_info(self, anim_idx: int, step_idx: int) -> tuple[int, int, int, int, int] | None:
+        if not (0 <= anim_idx < self.num_anims):
+            return None
+        cnt = self.anim_nframes[anim_idx]
+        if cnt <= 0:
+            return None
+        idx = self.anim_first[anim_idx] + (step_idx % cnt)
+        if idx >= len(self.aframe_mod):
+            return None
+        return (self.aframe_mod[idx], self.aframe_dur[idx], 0, 0, self.aframe_flags[idx])
+
+    def render_text(
+        self,
+        text_bytes: bytes,
+        glyph_map: bytes | None = None,
+        base_pal: int = 0,
+        line_spacing: int | None = None,
+        char_spacing: int = 0,
+        max_width: int = 0,
+    ) -> QtGui.QImage:
+        if self.num_modules == 0 or not self.images:
+            return QtGui.QImage()
+        space_w = self.mod_w[0] + self.mod_ox[0]
+        line_h = max(1, self.mod_h[0])
+        step_y = line_h + (2 if line_spacing is None else line_spacing)
+        base_ox0 = self.mod_ox[0]
+        pal_idx = max(0, min(base_pal, len(self.images) - 1))
+
+        draws: list[tuple[int, int, int]] = []
+        x, y = 0, 0
+        for ch in text_bytes:
+            if ch == 32:
+                x += space_w
+                if max_width > 0 and x >= max_width:
+                    x, y = 0, y + step_y
+                continue
+            if ch in (10, 42):
+                x, y = 0, y + step_y
+                continue
+            if ch < 32:
+                continue
+            glyph = _E370_FONT_MAP[ch] if ch < len(_E370_FONT_MAP) else 0
+            if not (0 <= glyph < self.num_modules):
+                continue
+            adv = max(1, self.mod_w[glyph] - self.mod_ox[glyph] + base_ox0 + char_spacing)
+            if max_width > 0 and x > 0 and x + adv > max_width:
+                x, y = 0, y + step_y
+            draws.append((glyph, x - self.mod_ox[glyph], y - self.mod_oy[glyph]))
+            x += adv
+
+        if not draws:
+            return QtGui.QImage()
+        min_x = min(d[1] for d in draws)
+        min_y = min(d[2] for d in draws)
+        max_x = max(d[1] + self.mod_w[d[0]] for d in draws)
+        max_y = max(d[2] + self.mod_h[d[0]] for d in draws)
+        canvas = QtGui.QImage(max(1, max_x - min_x + 4), max(1, max_y - min_y + 4), QtGui.QImage.Format_ARGB32)
+        canvas.fill(0)
+        p = QtGui.QPainter(canvas)
+        for gid, gx, gy in draws:
+            m_img = self.render_module(gid, pal_idx)
+            if not m_img.isNull():
+                p.drawImage(gx - min_x + 2, gy - min_y + 2, m_img)
+        p.end()
+        return canvas
+
+
+def load_legacy_sprite(data: bytes):
+    """Auto-detect between 6230i PNG-strip, SGH-E370 PAK-PNG, and N80 indexed .bsprite."""
     if len(data) >= 14:
         n_off = struct.unpack_from("<H", data, 0)[0]
         hdr = 2 + n_off * 4
@@ -1405,4 +1639,7 @@ def load_legacy_sprite(data: bytes) -> BBD1LegacySprite | BBD1PngStripSprite:
             off1 = hdr + struct.unpack_from("<I", data, 6)[0]
             if off1 + 8 <= len(data) and data[off1 : off1 + 8] == b"\x89PNG\r\n\x1a\n":
                 return BBD1PngStripSprite(data)
+        # SGH-E370: embedded PNG header appears right after module & anim tables
+        if b"\x89PNG\r\n\x1a\n" in data:
+            return BBD1PakSprite(data)
     return BBD1LegacySprite(data)

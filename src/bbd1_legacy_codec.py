@@ -345,6 +345,46 @@ def build_str_file(entries: list[bytes]) -> bytes:
     return bytes(out)
 
 
+def read_pak_bytes(raw: bytes) -> list[bytes]:
+    """Parse SGH-E370 .pak container (uint32 total_size + uint16 count + uint32[count] abs offsets)."""
+    if len(raw) < 6:
+        raise ValueError(".pak buffer too small.")
+    _total = struct.unpack_from("<I", raw, 0)[0]
+    count = struct.unpack_from("<H", raw, 4)[0]
+    hdr = 6 + count * 4
+    if count == 0 or len(raw) < hdr:
+        raise ValueError(f"Invalid .pak header (count={count}, size={len(raw)}).")
+    offsets = struct.unpack_from(f"<{count}I", raw, 6)
+    entries: list[bytes] = []
+    for i in range(count):
+        start = offsets[i]
+        end = offsets[i + 1] if (i + 1 < count) else len(raw)
+        entries.append(raw[start:end] if 0 <= start <= end <= len(raw) else b"")
+    return entries
+
+
+def write_pak_bytes(entries: list[bytes]) -> bytes:
+    """Serialize entries back into SGH-E370 .pak format."""
+    count = len(entries)
+    cur = 6 + count * 4
+    offsets: list[int] = []
+    for blob in entries:
+        offsets.append(cur)
+        cur += len(blob)
+    out = bytearray(struct.pack("<IH", cur, count))
+    if count > 0:
+        out.extend(struct.pack(f"<{count}I", *offsets))
+    for blob in entries:
+        out.extend(blob)
+    return bytes(out)
+
+
+def read_e370_brick_merge_table(d_raw: bytes) -> bytes:
+    """Extract the 27-byte brick sprite merge table (g.b) from /d in SGH-E370."""
+    # 6 AudioClips (5908) + 256 shorts (512) + a[8][2] (16) + b[8][2] (16) + i[5] (5) = 6457
+    return d_raw[6457 : 6457 + 27] if len(d_raw) >= 6457 + 27 else b""
+
+
 def compose_legacy_bg(left_sp, right_sp) -> QtGui.QImage:
     """Stitch /bg0X.bsprite (left strips) + /bg1X.bsprite (right strips) into one QImage."""
     if left_sp is None:
