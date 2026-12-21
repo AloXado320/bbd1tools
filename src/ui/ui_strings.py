@@ -303,7 +303,7 @@ class StringsEditorTab(QtWidgets.QWidget):
             for fname in sorted(self._legacy_str_files.keys()):
                 self.lang_combo.addItem(fname, fname)
         else:
-            num_langs = len(s_entries) // 2
+            num_langs = (len(s_entries) + 1) // 2
             for lang in range(num_langs):
                 if s_entries[lang * 2]:
                     name = BBD1_LANGUAGE_NAMES.get(lang, f"Language {lang}")
@@ -415,6 +415,8 @@ class StringsEditorTab(QtWidgets.QWidget):
             else:
                 text_blob, off_blob = build_string_table(self._strings)
                 self._s_entries[self._cur_lang * 2] = text_blob
+                while len(self._s_entries) <= self._cur_lang * 2 + 1:
+                    self._s_entries.append(b"")
                 self._s_entries[self._cur_lang * 2 + 1] = off_blob
             self.modified.emit()
         except Exception as exc:
@@ -488,6 +490,8 @@ class StringsEditorTab(QtWidgets.QWidget):
             else:
                 text_blob, off_blob = build_string_table(new_list)
                 self._s_entries[self._cur_lang * 2] = text_blob
+                while len(self._s_entries) <= self._cur_lang * 2 + 1:
+                    self._s_entries.append(b"")
                 self._s_entries[self._cur_lang * 2 + 1] = off_blob
             self._on_lang_changed(self.lang_combo.currentIndex())
             self.modified.emit()

@@ -553,6 +553,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.blocks_tab.load_data(brick_sp, dice_sp, suit_sp, is_legacy=False)
 
     def _reload_strings(self) -> None:
+        if self._is_legacy_c380:
+            fc = self.archive_buffers.get("/file.c", [])
+            fonts = {}
+            for fid, img_idx, meta_idx in ((1, 43, 72), (2, 44, 73), (0, 45, 74)):
+                if meta_idx < len(fc) and fc[img_idx] and fc[meta_idx]:
+                    fonts[fid] = BBD1FileCSprite(fc[img_idx], fc[meta_idx])
+            self.string_tab.load_data([], fonts, None, is_legacy=True, legacy_str_files=self._legacy_str_files)
+            return
+        if self._is_legacy_3220:
+            fonts = {}
+            for fid, idx in ((1, 2), (2, 3), (0, 2)):
+                sp = self._safe_load_legacy_packed_sprite("/d", idx)
+                if sp is not None:
+                    fonts[fid] = sp
+            self.string_tab.load_data([], fonts, None, is_legacy=True, legacy_str_files=self._legacy_str_files)
+            return
         if self._is_legacy_e310:
             fonts = {}
             for fid, idx in ((0, 30), (1, 32), (2, 33)):
@@ -602,7 +618,13 @@ class MainWindow(QtWidgets.QMainWindow):
             sp = self._safe_load_sprite("/d1", fid)
             if sp is not None:
                 fonts[fid] = sp
-        glyph_map = d1_entries[8] if len(d1_entries) > 8 and d1_entries[8] else None
+        glyph_map = None
+        for blob in reversed(d1_entries):
+            if blob and 128 <= len(blob) <= 260 and not blob.startswith(b"\xdf\x03"):
+                glyph_map = blob
+                break
+        if glyph_map is None and len(d1_entries) > 7:
+            glyph_map = d1_entries[7]
         self.string_tab.load_data(s_entries, fonts, glyph_map)
 
     def load_jar_path(self, path: str) -> None:

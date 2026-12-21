@@ -505,21 +505,35 @@ def compose_3220_bg(bg_sp, pal_idx: int) -> QtGui.QImage:
 
 
 def parse_3220_t_file(raw: bytes) -> list[bytes]:
-    """Decode Nokia 3220 /t (6727-byte offset+index table + 59-byte alphabet)."""
-    if len(raw) < 498 + 59:
+    """Decode Nokia 3220 / 3100 / 128x128 /t with auto-detected offset table and alphabet size."""
+    n = len(raw)
+    if n < 560:
         return []
-    alphabet = raw[-59:]
-    j = raw[:-59]
+    # Auto-detect (table_bytes, alpha_len): table ends where table_bytes + last_off points to alphabet[0] == 0x20 (' ')
+    table_bytes, alpha_len = 496, 59
+    for cand_tbl in (496, 542):
+        if cand_tbl >= n:
+            continue
+        last_off = struct.unpack_from("<H", raw, cand_tbl - 2)[0]
+        alpha_start = cand_tbl + last_off
+        if 40 <= (n - alpha_start) <= 128 and raw[alpha_start] == 0x20:
+            table_bytes = cand_tbl
+            alpha_len = n - alpha_start
+            break
+
+    alphabet = raw[-alpha_len:]
+    j = raw[:-alpha_len]
+    num_strings = (table_bytes // 2) - 1
     out: list[bytes] = []
-    for idx in range(247):
-        s = 496 + struct.unpack_from("<H", j, idx * 2)[0]
-        e = 496 + struct.unpack_from("<H", j, (idx + 1) * 2)[0]
-        if not (496 <= s <= e <= len(j)):
+    for idx in range(num_strings):
+        s = table_bytes + struct.unpack_from("<H", j, idx * 2)[0]
+        e = table_bytes + struct.unpack_from("<H", j, (idx + 1) * 2)[0]
+        if not (table_bytes <= s <= e <= len(j)):
             out.append(b"")
             continue
         buf = bytearray()
         for b in j[s:e]:
-            buf.append(10 if b == 59 else (alphabet[b] if b < len(alphabet) else 32))
+            buf.append(10 if b == alpha_len else (alphabet[b] if b < alpha_len else 32))
         out.append(bytes(buf))
     return out
 

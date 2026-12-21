@@ -1755,6 +1755,62 @@ class BBD1FileCSprite:
             return None
         return (self.aframes_raw[off], self.aframes_raw[off + 1], 0, 0, self.aframes_raw[off + 2])
 
+    def render_text(
+        self,
+        text_bytes: bytes,
+        glyph_map: bytes | None = None,
+        base_pal: int = 0,
+        line_spacing: int | None = None,
+        char_spacing: int = 0,
+        max_width: int = 0,
+    ) -> QtGui.QImage:
+        if self.num_modules == 0 or self.atlas.isNull():
+            return QtGui.QImage()
+        space_w = self.mod_w[0] + self.mod_ox[0]
+        line_h = max(1, self.mod_h[0])
+        step_y = line_h + (2 if line_spacing is None else line_spacing)
+        base_ox0 = self.mod_ox[0]
+
+        draws: list[tuple[int, int, int]] = []
+        x, y = 0, 0
+        for ch in text_bytes:
+            if ch == 32:
+                x += space_w
+                if max_width > 0 and x >= max_width:
+                    x, y = 0, y + step_y
+                continue
+            if ch in (10, 42):
+                x, y = 0, y + step_y
+                continue
+            if ch < 32:
+                continue
+            if 97 <= ch <= 122:
+                ch = ch - 97 + 65
+            glyph = ch - 32
+            if not (0 <= glyph < self.num_modules):
+                continue
+            adv = max(1, self.mod_w[glyph] - self.mod_ox[glyph] + base_ox0 + char_spacing)
+            if max_width > 0 and x > 0 and x + adv > max_width:
+                x, y = 0, y + step_y
+            draws.append((glyph, x - self.mod_ox[glyph], y - self.mod_oy[glyph]))
+            x += adv
+
+        if not draws:
+            return QtGui.QImage()
+        min_x = min(d[1] for d in draws)
+        min_y = min(d[2] for d in draws)
+        max_x = max(d[1] + self.mod_w[d[0]] for d in draws)
+        max_y = max(d[2] + self.mod_h[d[0]] for d in draws)
+        canvas = QtGui.QImage(max(1, max_x - min_x + 4), max(1, max_y - min_y + 4), QtGui.QImage.Format_ARGB32)
+        canvas.fill(0)
+        p = QtGui.QPainter(canvas)
+        for gid, gx, gy in draws:
+            m_img = self.render_module(gid, 0)
+            if not m_img.isNull():
+                p.drawImage(gx - min_x + 2, gy - min_y + 2, m_img)
+        p.end()
+        return canvas
+
 
 def load_legacy_sprite(data: bytes):
     """Auto-detect between 6230i PNG-strip, SGH-E370 PAK-PNG, and N80 indexed .bsprite."""
