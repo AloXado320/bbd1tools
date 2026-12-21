@@ -13,6 +13,7 @@ from src.bbd1_codec import (
 from src.bbd1_legacy_codec import (
     build_motol6_text_bin,
     build_str_file,
+    parse_3220_t_file,
     parse_motol6_text_bin,
     parse_str_file,
 )
@@ -343,7 +344,9 @@ class StringsEditorTab(QtWidgets.QWidget):
             self._cur_str_name = str(self.lang_combo.itemData(combo_idx))
             self._cur_lang = combo_idx
             raw = self._legacy_str_files.get(self._cur_str_name, b"")
-            if self._cur_str_name.lower().endswith(".bin"):
+            if self._cur_str_name.lower() == "/t":
+                self._strings = parse_3220_t_file(raw)
+            elif self._cur_str_name.lower().endswith(".bin"):
                 self._strings = parse_motol6_text_bin(raw)
             else:
                 self._strings = parse_str_file(raw)

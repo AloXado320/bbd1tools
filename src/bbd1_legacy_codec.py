@@ -447,6 +447,47 @@ def build_motol6_text_bin(entries: list[bytes]) -> bytes:
     return bytes(out)
 
 
+def compose_3220_bg(bg_sp, pal_idx: int) -> QtGui.QImage:
+    """Assemble Nokia 3220 background from /d[1] (2 modules mirrored horizontally)."""
+    if bg_sp is None or bg_sp.num_modules < 2:
+        return QtGui.QImage()
+    m0 = bg_sp.render_module(0, pal_idx)
+    m1 = bg_sp.render_module(1, pal_idx)
+    if m0.isNull() or m1.isNull():
+        return QtGui.QImage()
+    w = m0.width()
+    h0 = m0.height()
+    canvas = QtGui.QImage(w * 2, h0 + m1.height(), QtGui.QImage.Format_ARGB32)
+    canvas.fill(0xFF181B22)
+    p = QtGui.QPainter(canvas)
+    p.drawImage(0, 0, m0)
+    p.drawImage(w, 0, m0.mirrored(True, False))
+    p.drawImage(0, h0, m1)
+    p.drawImage(w, h0, m1.mirrored(True, False))
+    p.end()
+    return canvas
+
+
+def parse_3220_t_file(raw: bytes) -> list[bytes]:
+    """Decode Nokia 3220 /t (6727-byte offset+index table + 59-byte alphabet)."""
+    if len(raw) < 498 + 59:
+        return []
+    alphabet = raw[-59:]
+    j = raw[:-59]
+    out: list[bytes] = []
+    for idx in range(247):
+        s = 496 + struct.unpack_from("<H", j, idx * 2)[0]
+        e = 496 + struct.unpack_from("<H", j, (idx + 1) * 2)[0]
+        if not (496 <= s <= e <= len(j)):
+            out.append(b"")
+            continue
+        buf = bytearray()
+        for b in j[s:e]:
+            buf.append(10 if b == 59 else (alphabet[b] if b < len(alphabet) else 32))
+        out.append(bytes(buf))
+    return out
+
+
 def split_concatenated_legacy_sprites(raw: bytes) -> list[bytes]:
     """Split a raw stream of back-to-back BBD1 Legacy v1 sprites (Nokia 6111 /l0../l4)."""
     out: list[bytes] = []
