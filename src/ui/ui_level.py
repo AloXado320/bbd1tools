@@ -500,6 +500,7 @@ class LevelEditorTab(QtWidgets.QWidget):
         self._undo_stack: list[BBD1Level] = []
         self._redo_stack: list[BBD1Level] = []
         self._updating_inspector: bool = False
+        self._updating_dims: bool = False
 
         self._build_ui()
 
@@ -524,6 +525,39 @@ class LevelEditorTab(QtWidgets.QWidget):
         self.scale_combo.setCurrentIndex(1)
         self.scale_combo.currentIndexChanged.connect(self._on_scale_changed)
         row1.addWidget(self.scale_combo)
+
+        # Legacy grid size & offset controls (hidden in modern BBD1 mode)
+        self.legacy_dims_widget = QtWidgets.QWidget()
+        dims_lay = QtWidgets.QHBoxLayout(self.legacy_dims_widget)
+        dims_lay.setContentsMargins(6, 0, 0, 0)
+        dims_lay.setSpacing(4)
+
+        dims_lay.addWidget(QtWidgets.QLabel("W:"))
+        self.spin_w = QtWidgets.QSpinBox()
+        self.spin_w.setRange(1, 20)
+        self.spin_w.valueChanged.connect(self._on_legacy_dims_changed)
+        dims_lay.addWidget(self.spin_w)
+
+        dims_lay.addWidget(QtWidgets.QLabel("H:"))
+        self.spin_h = QtWidgets.QSpinBox()
+        self.spin_h.setRange(1, 24)
+        self.spin_h.valueChanged.connect(self._on_legacy_dims_changed)
+        dims_lay.addWidget(self.spin_h)
+
+        dims_lay.addWidget(QtWidgets.QLabel("Off X:"))
+        self.spin_ox = QtWidgets.QSpinBox()
+        self.spin_ox.setRange(0, 15)
+        self.spin_ox.valueChanged.connect(self._on_legacy_dims_changed)
+        dims_lay.addWidget(self.spin_ox)
+
+        dims_lay.addWidget(QtWidgets.QLabel("Off Y:"))
+        self.spin_oy = QtWidgets.QSpinBox()
+        self.spin_oy.setRange(0, 20)
+        self.spin_oy.valueChanged.connect(self._on_legacy_dims_changed)
+        dims_lay.addWidget(self.spin_oy)
+
+        self.legacy_dims_widget.setVisible(False)
+        row1.addWidget(self.legacy_dims_widget)
 
         row1.addStretch(1)
         self.btn_import = QtWidgets.QPushButton("Import JSON...")
@@ -701,6 +735,7 @@ class LevelEditorTab(QtWidgets.QWidget):
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._sync_undo_buttons()
+        self.legacy_dims_widget.setVisible(is_legacy)
 
         self.canvas.is_legacy = is_legacy
         self.canvas.brick_w, self.canvas.brick_h = brick_size
@@ -856,8 +891,7 @@ class LevelEditorTab(QtWidgets.QWidget):
         self._sync_undo_buttons()
         self.canvas.set_level(lvl)
         self._apply_bg_selection()
-        if lvl is not None:
-            self.lbl_dims.setText(f"Grid: {lvl.width} x {lvl.height} ({len(self._l_entries[lvl_idx])} B)")
+        self._sync_legacy_dims()
         self._refresh_inspector()
         self._refresh_bonus_list()
 
@@ -865,6 +899,52 @@ class LevelEditorTab(QtWidgets.QWidget):
         choice = int(self.palette_combo.currentData()) if self.palette_combo.currentIndex() >= 0 else -1
         loc = location_for_level(self._current_idx) if choice < 0 else choice
         self.canvas.bg_image = self._bg_images.get(loc, QtGui.QImage())
+        self.canvas.update()
+
+    def _sync_legacy_dims(self) -> None:
+        lvl = self.canvas.level
+        self._updating_dims = True
+        if lvl is None:
+            self.lbl_dims.setText("Grid: -")
+            self.legacy_dims_widget.setEnabled(False)
+            self._updating_dims = False
+            return
+        size_b = len(self._l_entries[self._current_idx]) if 0 <= self._current_idx < len(self._l_entries) else 0
+        if self._is_legacy:
+            ox = getattr(lvl, "offset_x", 0)
+            oy = getattr(lvl, "offset_y", 0)
+            self.legacy_dims_widget.setEnabled(True)
+            self.spin_w.setValue(lvl.width)
+            self.spin_h.setValue(lvl.height)
+            self.spin_ox.setValue(ox)
+            self.spin_oy.setValue(oy)
+            self.lbl_dims.setText(f"Grid: {lvl.width} x {lvl.height} | Off: ({ox}, {oy}) ({size_b} B)")
+        else:
+            self.lbl_dims.setText(f"Grid: {lvl.width} x {lvl.height} ({size_b} B)")
+        self._updating_dims = False
+
+    def _on_legacy_dims_changed(self, *_) -> None:
+        if self._updating_dims or not self._is_legacy or self.canvas.level is None:
+            return
+        lvl = self.canvas.level
+        nw, nh = self.spin_w.value(), self.spin_h.value()
+        nox, noy = self.spin_ox.value(), self.spin_oy.value()
+        if (nw, nh, nox, noy) == (lvl.width, lvl.height, lvl.offset_x, lvl.offset_y):
+            return
+        self._push_undo_snapshot()
+        if (nw, nh) != (lvl.width, lvl.height):
+            lvl.resize(nw, nh)
+            if self.canvas.selected_cell is not None:
+                sc, sr = self.canvas.selected_cell
+                if sc >= nw or sr >= nh:
+                    self.canvas.selected_cell = None
+        lvl.offset_x = nox
+        lvl.offset_y = noy
+        self._commit_current_level()
+        self.canvas._update_size()
+        self._sync_legacy_dims()
+        self._refresh_inspector()
+        self._refresh_bonus_list()
         self.canvas.update()
 
     def _on_scale_changed(self, _: int) -> None:
@@ -919,8 +999,10 @@ class LevelEditorTab(QtWidgets.QWidget):
         restored = self._undo_stack.pop()
         self._levels[self._current_idx] = restored
         self.canvas.level = restored
+        self.canvas._update_size()
         self._commit_current_level()
         self._sync_undo_buttons()
+        self._sync_legacy_dims()
         self._refresh_inspector()
         self._refresh_bonus_list()
         self.canvas.update()
@@ -932,8 +1014,10 @@ class LevelEditorTab(QtWidgets.QWidget):
         restored = self._redo_stack.pop()
         self._levels[self._current_idx] = restored
         self.canvas.level = restored
+        self.canvas._update_size()
         self._commit_current_level()
         self._sync_undo_buttons()
+        self._sync_legacy_dims()
         self._refresh_inspector()
         self._refresh_bonus_list()
         self.canvas.update()
@@ -1143,7 +1227,7 @@ class LevelEditorTab(QtWidgets.QWidget):
             self._commit_current_level()
             self._refresh_inspector()
             self._refresh_bonus_list()
-            self.lbl_dims.setText(f"Grid: {lvl.width} x {lvl.height}")
+            self._sync_legacy_dims()
             self.status_message.emit(f"Imported JSON into /l[{self._current_idx:02d}].")
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Import JSON Error", str(exc))

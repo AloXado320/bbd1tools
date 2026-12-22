@@ -218,6 +218,20 @@ class BBD1LegacyLevel:
             extra_tail=self.extra_tail,
         )
 
+    def resize(self, new_w: int, new_h: int) -> None:
+        new_w = max(1, min(32, int(new_w)))
+        new_h = max(1, min(32, int(new_h)))
+        new_bricks = [[0] * new_w for _ in range(new_h)]
+        new_bonuses = [[0] * new_w for _ in range(new_h)]
+        for y in range(min(self.height, new_h)):
+            for x in range(min(self.width, new_w)):
+                new_bricks[y][x] = self.bricks[y][x]
+                new_bonuses[y][x] = self.bonuses[y][x]
+        self.width = new_w
+        self.height = new_h
+        self.bricks = new_bricks
+        self.bonuses = new_bonuses
+
     def to_bytes(self) -> bytes:
         out = bytearray([
             self.offset_x & 0xFF,
