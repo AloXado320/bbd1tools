@@ -26,6 +26,7 @@ from src.jar_io import JarSession
 from src.sprite_loader import BBD1FileCSprite, BBD1Sprite, load_legacy_sprite
 from src.ui.ui_archive import ArchiveManagerTab
 from src.ui.ui_blocks import BlocksBrowserTab
+from src.ui.ui_font import FontGlyphMapDialog
 from src.ui.ui_images import RootImagesTab
 from src.ui.ui_level import LevelEditorTab
 from src.ui.ui_sprites import SpriteViewerTab
@@ -58,6 +59,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._legacy_bsprite_names: list[str] = []
         self._legacy_str_files: dict[str, bytes] = {}
         self.dirty: bool = False
+        self._font_dialog: FontGlyphMapDialog | None = None
 
         self._build_menu()
         self._build_ui()
@@ -96,6 +98,9 @@ class MainWindow(QtWidgets.QMainWindow):
         edit_menu.addAction(self.redo_act)
 
         self.tools_menu = menu_bar.addMenu("&Tools")
+        font_map_act = QAction("&Font Glyph Map...", self)
+        font_map_act.triggered.connect(self.action_open_font_glyph_map)
+        self.tools_menu.addAction(font_map_act)
 
     def _build_ui(self) -> None:
         self.tabs = QtWidgets.QTabWidget()
@@ -151,6 +156,31 @@ class MainWindow(QtWidgets.QMainWindow):
         self._on_modified()
         if jar_name.lstrip("/").lower().startswith("bg0"):
             self._reload_level_visuals()
+
+    def action_open_font_glyph_map(self) -> None:
+        if self.jar_session is None:
+            QtWidgets.QMessageBox.information(self, "No JAR Loaded", "Please open a .jar file first.")
+            return
+        if self._is_legacy or "/d1" not in self.archive_buffers:
+            QtWidgets.QMessageBox.information(
+                self,
+                "Font Glyph Map",
+                "This Legacy variant does not use an editable /d1 glyph map (character mapping is hardcoded in Java).",
+            )
+            return
+        if self._font_dialog is None:
+            self._font_dialog = FontGlyphMapDialog(self)
+            self._font_dialog.glyph_map_modified.connect(self._on_glyph_map_modified)
+            self._font_dialog.open_sprite_requested.connect(self._jump_to_sprite)
+            self._font_dialog.status_message.connect(self.statusBar().showMessage)
+        self._font_dialog.load_archives(self.archive_buffers)
+        self._font_dialog.show()
+        self._font_dialog.raise_()
+        self._font_dialog.activateWindow()
+
+    def _on_glyph_map_modified(self, _archive: str, _entry_idx: int, _raw: bytes) -> None:
+        self._on_modified()
+        self._reload_strings()
 
     def _jump_to_sprite(self, archive: str, entry_idx: int, mode: str, item_idx: int) -> None:
         self.tabs.setCurrentWidget(self.sprite_tab)
@@ -817,6 +847,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
             self._reload_level_visuals()
             self._reload_strings()
+            if self._font_dialog is not None and self._font_dialog.isVisible():
+                self._font_dialog.load_archives(self.archive_buffers)
 
             self.setWindowTitle(f"bbd1tools - {os.path.basename(path)}")
             self.statusBar().showMessage(
