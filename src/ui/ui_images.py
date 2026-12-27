@@ -5,10 +5,53 @@ import re
 
 from Qt import QtCore, QtGui, QtWidgets
 
+from src.bbd1_midnight_codec import build_bbm, is_bbm_image, parse_bbm
 from src.jar_io import JarSession
 
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def bbm_to_qimage(blob: bytes) -> QtGui.QImage:
+    """Decode a Midnight Challenge BBM image into a QImage."""
+    try:
+        info = parse_bbm(blob)
+    except Exception:
+        return QtGui.QImage()
+    if info.bpp == 32:
+        img = QtGui.QImage(info.pixels, info.width, info.height, info.width * 4, QtGui.QImage.Format_ARGB32)
+        return img.copy()
+    img = QtGui.QImage(info.pixels, info.width, info.height, info.width * 3, QtGui.QImage.Format_RGB888)
+    return img.copy().rgbSwapped()
+
+
+def qimage_to_bbm(img: QtGui.QImage, bpp: int = 32, flag: int = 0) -> bytes:
+    """Encode a QImage as a Midnight Challenge BBM image (BGR / BGRA)."""
+    w, h = img.width(), img.height()
+    if bpp == 32:
+        src = img.convertToFormat(QtGui.QImage.Format_ARGB32)
+        out = bytearray()
+        for y in range(h):
+            for x in range(w):
+                argb = src.pixel(x, y)
+                out.extend((
+                    argb & 0xFF,          # B
+                    (argb >> 8) & 0xFF,   # G
+                    (argb >> 16) & 0xFF,  # R
+                    (argb >> 24) & 0xFF,  # A
+                ))
+        return build_bbm(w, h, 32, bytes(out), flag=flag)
+    src = img.convertToFormat(QtGui.QImage.Format_RGB888)
+    out = bytearray()
+    for y in range(h):
+        for x in range(w):
+            argb = src.pixel(x, y)
+            out.extend((
+                argb & 0xFF,          # B
+                (argb >> 8) & 0xFF,   # G
+                (argb >> 16) & 0xFF,  # R
+            ))
+    return build_bbm(w, h, 24, bytes(out), flag=flag)
 BG_RE = re.compile(r"^bg0(\d+)$", re.IGNORECASE)
 PORTRAIT_RE = re.compile(r"^h(\d+)$", re.IGNORECASE)
 
@@ -104,6 +147,9 @@ class RootImagesTab(QtWidgets.QWidget):
         super().__init__(parent)
         self._jar_session: JarSession | None = None
         self._png_names: list[str] = []
+        self._midnight_payloads: list[bytes] | None = None
+        self._midnight_indices: list[int] = []
+        self._midnight_labels: dict[int, str] = {}
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -167,6 +213,9 @@ class RootImagesTab(QtWidgets.QWidget):
 
     def load_jar(self, session: JarSession | None) -> None:
         self._jar_session = session
+        self._midnight_payloads = None
+        self._midnight_indices = []
+        self._midnight_labels = {}
         self._png_names.clear()
 
         if session is not None:
@@ -177,16 +226,56 @@ class RootImagesTab(QtWidgets.QWidget):
 
         self._populate_table()
 
+    def load_midnight(
+        self,
+        payloads: list[bytes],
+        hashes: list[int],
+        names: dict[int, str] | None = None,
+    ) -> None:
+        """Display BBM images stored inside a Midnight Challenge image.res container."""
+        self._jar_session = None
+        self._png_names.clear()
+        self._midnight_payloads = payloads
+        self._midnight_indices = []
+        self._midnight_labels = {}
+        names = names or {}
+        for idx, blob in enumerate(payloads):
+            if is_bbm_image(blob):
+                self._midnight_indices.append(idx)
+                rname = names.get(hashes[idx], "") if idx < len(hashes) else ""
+                clean = rname.lstrip("\\/")
+                label = f"{idx:03d} {clean}" if clean else f"{idx:03d}"
+                self._midnight_labels[idx] = label
+        self._populate_table()
+
+    def _table_count(self) -> int:
+        return len(self._midnight_indices) if self._midnight_payloads is not None else len(self._png_names)
+
+    def _row_label(self, row: int) -> str:
+        if self._midnight_payloads is not None:
+            idx = self._midnight_indices[row]
+            return self._midnight_labels.get(idx, f"{idx:03d}")
+        return self._png_names[row]
+
     def _populate_table(self) -> None:
         self.table.blockSignals(True)
-        self.table.setRowCount(len(self._png_names))
+        self.table.setRowCount(self._table_count())
 
-        for row, name in enumerate(self._png_names):
-            raw = self._jar_session.read_file(name) if self._jar_session else b""
-            img = QtGui.QImage.fromData(raw, "PNG")
+        for row in range(self._table_count()):
+            if self._midnight_payloads is not None:
+                idx = self._midnight_indices[row]
+                raw = self._midnight_payloads[idx]
+                img = bbm_to_qimage(raw)
+                name = self._row_label(row)
+                role = f"Midnight image.res[{idx:03d}]"
+            else:
+                name = self._png_names[row]
+                raw = self._jar_session.read_file(name) if self._jar_session else b""
+                img = QtGui.QImage.fromData(raw, "PNG")
+                role = describe_root_png(name)
             dims = f"{img.width()}x{img.height()}" if not img.isNull() else "?"
             self.table.setItem(row, 0, QtWidgets.QTableWidgetItem(name))
-            self.table.setItem(row, 1, QtWidgets.QTableWidgetItem(describe_root_png(name)))
+            self.table.setItem(row, 1, QtWidgets.QTableWidgetItem(role))
             self.table.setItem(row, 2, QtWidgets.QTableWidgetItem(dims))
             self.table.setItem(row, 3, QtWidgets.QTableWidgetItem(str(len(raw))))
 
@@ -216,6 +305,13 @@ class RootImagesTab(QtWidgets.QWidget):
         self._show_row_preview(current_row)
 
     def _show_row_preview(self, row: int) -> None:
+        if self._midnight_payloads is not None:
+            if not (0 <= row < len(self._midnight_indices)):
+                self.preview.set_image(QtGui.QImage())
+                return
+            idx = self._midnight_indices[row]
+            self.preview.set_image(bbm_to_qimage(self._midnight_payloads[idx]))
+            return
         if self._jar_session is None or not (0 <= row < len(self._png_names)):
             self.preview.set_image(QtGui.QImage())
             return
@@ -224,6 +320,48 @@ class RootImagesTab(QtWidgets.QWidget):
 
     def action_replace_png(self) -> None:
         row = self.table.currentRow()
+        if self._midnight_payloads is not None:
+            if not (0 <= row < len(self._midnight_indices)):
+                QtWidgets.QMessageBox.information(self, "Select Image", "Select an image row first.")
+                return
+            in_path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "Replace Midnight Image", "", "PNG Images (*.png);;All Files (*)"
+            )
+            if not in_path:
+                return
+            try:
+                with open(in_path, "rb") as f:
+                    new_bytes = f.read()
+                new_img = QtGui.QImage.fromData(new_bytes, "PNG")
+                if new_img.isNull():
+                    raise ValueError("Could not decode PNG image.")
+                idx = self._midnight_indices[row]
+                old_blob = self._midnight_payloads[idx]
+                old_info = parse_bbm(old_blob)
+                if new_img.width() != old_info.width or new_img.height() != old_info.height:
+                    reply = QtWidgets.QMessageBox.question(
+                        self,
+                        "Dimension Mismatch",
+                        f"Original image is {old_info.width}x{old_info.height} px, "
+                        f"but the new PNG is {new_img.width()}x{new_img.height()} px.\n\n"
+                        "Replace anyway?",
+                        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                    )
+                    if reply != QtWidgets.QMessageBox.Yes:
+                        return
+                new_blob = qimage_to_bbm(new_img, bpp=old_info.bpp, flag=old_info.flag)
+                self._midnight_payloads[idx] = new_blob
+                self._populate_table()
+                self.table.selectRow(row)
+                self._show_row_preview(row)
+                self.image_modified.emit(f"/image.res[{idx}]")
+                self.status_message.emit(
+                    f"Replaced image.res[{idx:03d}] ({new_img.width()}x{new_img.height()}, {len(new_blob)} bytes)."
+                )
+            except Exception as exc:
+                QtWidgets.QMessageBox.critical(self, "Replace Image Error", str(exc))
+            return
+
         if self._jar_session is None or not (0 <= row < len(self._png_names)):
             QtWidgets.QMessageBox.information(self, "Select Image", "Select a PNG row first.")
             return
@@ -272,6 +410,22 @@ class RootImagesTab(QtWidgets.QWidget):
 
     def action_export_png(self) -> None:
         row = self.table.currentRow()
+        if self._midnight_payloads is not None:
+            if not (0 <= row < len(self._midnight_indices)):
+                return
+            idx = self._midnight_indices[row]
+            label = self._midnight_labels.get(idx, f"image_{idx:03d}")
+            base = label.split(" ", 1)[-1] if label[:3].isdigit() else label
+            base = os.path.basename(base) or f"image_{idx:03d}"
+            default_name = base if base.lower().endswith(".png") else f"{base}.png"
+            out_path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Export PNG", default_name, "PNG Images (*.png)")
+            if not out_path:
+                return
+            img = bbm_to_qimage(self._midnight_payloads[idx])
+            img.save(out_path, "PNG")
+            self.status_message.emit(f"Exported image.res[{idx:03d}] to '{out_path}'.")
+            return
+
         if self._jar_session is None or not (0 <= row < len(self._png_names)):
             return
 
@@ -288,6 +442,25 @@ class RootImagesTab(QtWidgets.QWidget):
         self.status_message.emit(f"Exported '{jar_name}' to '{out_path}'.")
 
     def action_export_all(self) -> None:
+        if self._midnight_payloads is not None:
+            if not self._midnight_indices:
+                QtWidgets.QMessageBox.information(self, "No Images", "No Midnight images loaded.")
+                return
+            out_dir = QtWidgets.QFileDialog.getExistingDirectory(self, "Export All Midnight Images To Folder")
+            if not out_dir:
+                return
+            for idx in self._midnight_indices:
+                label = self._midnight_labels.get(idx, f"image_{idx:03d}")
+                name = label.split(" ", 1)[-1] if label[:3].isdigit() else label
+                name = name.lstrip("\\/").replace("\\", "/")
+                if not name.lower().endswith(".png"):
+                    name += ".png"
+                target = os.path.join(out_dir, name)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                bbm_to_qimage(self._midnight_payloads[idx]).save(target, "PNG")
+            self.status_message.emit(f"Exported {len(self._midnight_indices)} images to '{out_dir}'.")
+            return
+
         if self._jar_session is None or not self._png_names:
             QtWidgets.QMessageBox.information(self, "No Images", "Open a JAR file first.")
             return

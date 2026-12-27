@@ -308,6 +308,12 @@ class BBD1LevelCanvas(QtWidgets.QWidget):
         if brick_id <= 0:
             return
 
+        if hasattr(self.brick_sprite, "render_brick"):
+            img = self.brick_sprite.render_brick(brick_id)
+            if not img.isNull():
+                painter.drawImage(x, y, img)
+                return
+
         if self.is_legacy:
             f_idx = legacy_brick_frame_index(brick_id)
             if self.brick_sprite is not None and 0 <= f_idx < self.brick_sprite.num_frames:

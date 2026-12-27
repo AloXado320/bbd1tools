@@ -22,12 +22,23 @@ from src.bbd1_legacy_codec import (
     write_levels_dat,
     write_pak_bytes,
 )
+from src.bbd1_midnight_codec import (
+    GlpkArchive,
+    IMAGE_RES_FILENAME,
+    LEVELS_FILENAME,
+    STRINGS_FILENAME,
+    build_midnight_brick_sprite,
+    build_midnight_fonts,
+    discover_midnight_resource_names,
+    read_midnight_levels,
+    write_midnight_levels,
+)
 from src.jar_io import JarSession
 from src.sprite_loader import BBD1FileCSprite, BBD1Sprite, load_legacy_sprite
 from src.ui.ui_archive import ArchiveManagerTab
 from src.ui.ui_blocks import BlocksBrowserTab
 from src.ui.ui_font import FontGlyphMapDialog
-from src.ui.ui_images import RootImagesTab
+from src.ui.ui_images import RootImagesTab, bbm_to_qimage
 from src.ui.ui_level import LevelEditorTab
 from src.ui.ui_sprites import SpriteViewerTab
 from src.ui.ui_strings import StringsEditorTab
@@ -47,6 +58,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.jar_session: JarSession | None = None
         self.archive_buffers: dict[str, list[bytes]] = {}
+        self._is_midnight: bool = False
+        self._midnight_dir: str | None = None
+        self._midnight_image_res: GlpkArchive | None = None
+        self._midnight_res_names: dict[int, str] = {}
+        self._midnight_res_hashes: list[int] = []
         self._is_legacy: bool = False
         self._is_legacy_packed: bool = False
         self._is_legacy_pak: bool = False
@@ -73,10 +89,18 @@ class MainWindow(QtWidgets.QMainWindow):
         open_act.triggered.connect(self.action_open_jar)
         file_menu.addAction(open_act)
 
+        open_mc_act = QAction("Open Midnight (&PC)...", self)
+        open_mc_act.triggered.connect(self.action_open_midnight)
+        file_menu.addAction(open_mc_act)
+
         save_act = QAction("&Save JAR As...", self)
         save_act.setShortcut("Ctrl+S")
         save_act.triggered.connect(self.action_save_jar)
         file_menu.addAction(save_act)
+
+        save_mc_act = QAction("Save Midnight (&PC)...", self)
+        save_mc_act.triggered.connect(self.action_save_midnight)
+        file_menu.addAction(save_mc_act)
 
         file_menu.addSeparator()
         exit_act = QAction("E&xit", self)
@@ -149,7 +173,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_modified(self, *_) -> None:
         self.dirty = True
-        if self.jar_session is not None:
+        if self._is_midnight and self._midnight_dir:
+            self.setWindowTitle(f"bbd1tools - {os.path.basename(self._midnight_dir)} *")
+        elif self.jar_session is not None:
             self.setWindowTitle(f"bbd1tools - {os.path.basename(self.jar_session.jar_path)} *")
 
     def _on_image_replaced(self, jar_name: str) -> None:
@@ -226,6 +252,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_archive_replaced(self, archive_name: str, _entry_idx: int) -> None:
         low = archive_name.lower()
+        if self._is_midnight:
+            if low == "/levels.dat":
+                self._reload_level_visuals()
+            elif low == "/image.res":
+                self.images_tab.load_midnight(
+                    self.archive_buffers.get("/image.res", []),
+                    self._midnight_res_hashes,
+                    self._midnight_res_names,
+                )
+                self._reload_level_visuals()
+            return
         if self._is_legacy_packed:
             if low == "/r0" and _entry_idx == 0 and self.archive_buffers.get("/r0"):
                 self._packed_levels = read_levels_dat(self.archive_buffers["/r0"][0])
@@ -275,6 +312,13 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if path:
             self.load_jar_path(path)
+
+    def action_open_midnight(self) -> None:
+        path = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Open Block Breaker Deluxe: Midnight Challenge (PC) Folder"
+        )
+        if path:
+            self.load_midnight_path(path)
 
     def _discover_archives(self, session: JarSession) -> dict[str, list[bytes]]:
         buffers: dict[str, list[bytes]] = {}
@@ -337,6 +381,32 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _load_bg_images(self) -> dict[int, QtGui.QImage]:
         bgs: dict[int, QtGui.QImage] = {}
+        if self._is_midnight:
+            payloads = self.archive_buffers.get("/image.res", [])
+            by_name: dict[str, bytes] = {}
+            hashes = self._midnight_res_hashes
+            for idx, blob in enumerate(payloads):
+                if idx >= len(hashes):
+                    continue
+                name = self._midnight_res_names.get(hashes[idx], "").lstrip("\\/").lower()
+                if name:
+                    by_name[name] = blob
+            names = [
+                "background.png",
+                "background2.png",
+                "background3.png",
+                "background4.png",
+                "background5.png",
+            ]
+            for loc, name in enumerate(names):
+                blob = by_name.get(name)
+                if blob:
+                    img = bbm_to_qimage(blob)
+                    if not img.isNull():
+                        bgs[loc] = img
+            if 0 in bgs and 5 not in bgs:
+                bgs[5] = bgs[0]
+            return bgs
         if self.jar_session is None:
             return bgs
         if self._is_legacy_e310:
@@ -459,6 +529,17 @@ class MainWindow(QtWidgets.QMainWindow):
         return bgs
 
     def _reload_level_visuals(self) -> None:
+        if self._is_midnight:
+            l_entries = self.archive_buffers.get("/levels.dat", [])
+            payloads = self.archive_buffers.get("/image.res", [])
+            brick_sp = build_midnight_brick_sprite(payloads)
+            bw = brick_sp.tile_w if brick_sp is not None else 44
+            bh = brick_sp.tile_h if brick_sp is not None else 22
+            bgs = self._load_bg_images()
+            self.level_tab.load_data(
+                l_entries, brick_sp, None, None, None, bgs, is_legacy=True, brick_size=(bw, bh)
+            )
+            return
         if self._is_legacy_e310:
             l_entries = self.archive_buffers.get("/levels.dat", [])
             brick_sp = self._safe_load_legacy_packed_sprite("/s", 22)
@@ -583,6 +664,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.blocks_tab.load_data(brick_sp, dice_sp, suit_sp, is_legacy=False)
 
     def _reload_strings(self) -> None:
+        if self._is_midnight:
+            fonts = build_midnight_fonts(self.archive_buffers.get("/image.res", []))
+            self.string_tab.load_data(
+                [],
+                fonts,
+                None,
+                is_legacy=True,
+                legacy_str_files=self._legacy_str_files,
+                is_midnight=True,
+            )
+            return
         if self._is_legacy_c380:
             fc = self.archive_buffers.get("/file.c", [])
             fonts = {}
@@ -657,8 +749,80 @@ class MainWindow(QtWidgets.QMainWindow):
             glyph_map = d1_entries[7]
         self.string_tab.load_data(s_entries, fonts, glyph_map)
 
+    def load_midnight_path(self, path: str) -> None:
+        try:
+            levels_path = os.path.join(path, LEVELS_FILENAME)
+            strings_path = os.path.join(path, STRINGS_FILENAME)
+            image_path = os.path.join(path, IMAGE_RES_FILENAME)
+            for required in (levels_path, strings_path, image_path):
+                if not os.path.isfile(required):
+                    raise FileNotFoundError(f"Missing Midnight Challenge file: '{os.path.basename(required)}'")
+
+            self.jar_session = None
+            self._is_midnight = True
+            self._midnight_dir = path
+            self._is_legacy = False
+            self._is_legacy_packed = False
+            self._is_legacy_pak = False
+            self._is_legacy_concat = False
+            self._is_legacy_motol6 = False
+            self._is_legacy_3220 = False
+            self._is_legacy_c380 = False
+            self._is_legacy_e310 = False
+            self._packed_levels = []
+            self._legacy_bsprite_names = []
+
+            with open(levels_path, "rb") as f:
+                level_entries = read_midnight_levels(f.read())
+            with open(strings_path, "rb") as f:
+                strings_raw = f.read()
+            glpk = GlpkArchive.read_file(image_path)
+            payloads = glpk.decoded_payloads()
+            names = discover_midnight_resource_names(path)
+            hashes = [entry.name_hash for entry in glpk.entries]
+
+            self._midnight_image_res = glpk
+            self._midnight_res_names = names
+            self._midnight_res_hashes = hashes
+            self._legacy_str_files = {"/strings.str": strings_raw}
+            self.archive_buffers = {
+                "/levels.dat": level_entries,
+                "/image.res": payloads,
+            }
+            self.dirty = False
+
+            self.archive_tab.load_archives(self.archive_buffers)
+            self.images_tab.load_midnight(payloads, hashes, names)
+            self.sprite_tab.load_archives({})
+            self.tabs.setTabEnabled(self.tabs.indexOf(self.blocks_tab), False)
+            self.tabs.setTabEnabled(self.tabs.indexOf(self.sprite_tab), False)
+            self.tabs.setCurrentWidget(self.level_tab)
+            self._reload_level_visuals()
+            self._reload_strings()
+
+            self.setWindowTitle(f"bbd1tools - {os.path.basename(path)}")
+            self.statusBar().showMessage(
+                f"Loaded [Midnight PC] '{os.path.basename(path)}' "
+                f"({len(level_entries)} levels, {len(glpk.entries)} image.res entries)."
+            )
+        except Exception as exc:
+            tb = traceback.format_exc()
+            box = QtWidgets.QMessageBox(self)
+            box.setIcon(QtWidgets.QMessageBox.Critical)
+            box.setWindowTitle("Open Midnight Error")
+            box.setText(str(exc))
+            box.setDetailedText(tb)
+            box.exec_() if hasattr(box, "exec_") else box.exec()
+
     def load_jar_path(self, path: str) -> None:
         try:
+            self._is_midnight = False
+            self._midnight_dir = None
+            self._midnight_image_res = None
+            self._midnight_res_names = {}
+            self._midnight_res_hashes = []
+            self.tabs.setTabEnabled(self.tabs.indexOf(self.blocks_tab), True)
+            self.tabs.setTabEnabled(self.tabs.indexOf(self.sprite_tab), True)
             self.jar_session = JarSession(path)
             has_levels_dat = self.jar_session.resolve_name("/levels.dat") is not None
             self._is_legacy_pak = has_levels_dat and self.jar_session.resolve_name("/s.pak") is not None
@@ -863,7 +1027,42 @@ class MainWindow(QtWidgets.QMainWindow):
             box.setDetailedText(tb)
             box.exec_() if hasattr(box, "exec_") else box.exec()
 
+    def action_save_midnight(self) -> None:
+        if not self._is_midnight or self._midnight_dir is None:
+            QtWidgets.QMessageBox.information(
+                self, "No Midnight Folder Loaded", "Please open a Midnight Challenge (PC) folder first."
+            )
+            return
+        out_dir = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Save Midnight Challenge Files To Folder", self._midnight_dir
+        )
+        if not out_dir:
+            return
+        try:
+            level_blob = write_midnight_levels(self.archive_buffers.get("/levels.dat", []))
+            strings_blob = self._legacy_str_files.get("/strings.str", b"")
+            if self._midnight_image_res is not None:
+                image_blob = self._midnight_image_res.build_bytes(
+                    self.archive_buffers.get("/image.res", [])
+                )
+            else:
+                image_blob = b""
+            with open(os.path.join(out_dir, LEVELS_FILENAME), "wb") as f:
+                f.write(level_blob)
+            with open(os.path.join(out_dir, STRINGS_FILENAME), "wb") as f:
+                f.write(strings_blob)
+            with open(os.path.join(out_dir, IMAGE_RES_FILENAME), "wb") as f:
+                f.write(image_blob)
+            self.dirty = False
+            self.setWindowTitle(f"bbd1tools - {os.path.basename(out_dir)}")
+            self.statusBar().showMessage(f"Saved Midnight files to '{out_dir}'.")
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(self, "Save Midnight Error", str(exc))
+
     def action_save_jar(self) -> None:
+        if self._is_midnight:
+            self.action_save_midnight()
+            return
         if self.jar_session is None:
             QtWidgets.QMessageBox.information(self, "No JAR Loaded", "Please open a .jar file first.")
             return

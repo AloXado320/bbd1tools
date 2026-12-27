@@ -164,6 +164,17 @@ def describe_archive_entry(archive_name: str, idx: int, blob: bytes, ext: str) -
     if logical == "l":
         return describe_level_index(idx)
 
+    if logical == "levels.dat":
+        return describe_level_index(idx)
+
+    if logical == "image.res":
+        if len(blob) >= 9 and blob[:3] == b"BBM" and blob[3] in (0x18, 0x20):
+            bpp = 32 if blob[3] == 0x20 else 24
+            w = int.from_bytes(blob[5:7], "little")
+            h = int.from_bytes(blob[7:9], "little")
+            return f"Midnight Image {w}x{h} ({bpp}bpp)"
+        return f"Midnight Resource Data #{idx:02d}"
+
     if logical == "s":
         lang = idx // 2
         lang_name = BBD1_LANGUAGE_NAMES.get(lang, f"Lang {lang}")

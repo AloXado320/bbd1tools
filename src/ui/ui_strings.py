@@ -17,6 +17,12 @@ from src.bbd1_legacy_codec import (
     parse_motol6_text_bin,
     parse_str_file,
 )
+from src.bbd1_midnight_codec import (
+    build_midnight_strings,
+    decode_midnight_string_text,
+    encode_midnight_string_text,
+    parse_midnight_strings,
+)
 from src.sprite_loader import BBD1Sprite
 from src.ui.ui_images import ImagePreviewWidget
 
@@ -82,6 +88,11 @@ class _StringsTableModel(QtCore.QAbstractTableModel):
         self._visible_indices: list[int] = []
         self._preview_cache: dict[int, str] = {}
         self._filter_needle: str = ""
+        self._preview_decoder = bytes_to_editable
+
+    def set_preview_decoder(self, decoder) -> None:
+        self._preview_decoder = decoder
+        self._preview_cache.clear()
 
     def set_strings(self, strings: list[bytes], filter_text: str = "") -> None:
         self.beginResetModel()
@@ -103,7 +114,7 @@ class _StringsTableModel(QtCore.QAbstractTableModel):
     def _get_preview(self, real_idx: int) -> str:
         txt = self._preview_cache.get(real_idx)
         if txt is None:
-            txt = bytes_to_editable(self._strings[real_idx]).replace("\n", " / ")
+            txt = self._preview_decoder(self._strings[real_idx]).replace("\n", " / ")
             self._preview_cache[real_idx] = txt
         return txt
 
@@ -159,6 +170,7 @@ class StringsEditorTab(QtWidgets.QWidget):
         super().__init__(parent)
         self._s_entries: list[bytes] = []
         self._is_legacy: bool = False
+        self._is_midnight: bool = False
         self._legacy_str_files: dict[str, bytes] = {}
         self._cur_str_name: str = ""
         self._fonts: dict[int, BBD1Sprite] = {}
@@ -289,17 +301,24 @@ class StringsEditorTab(QtWidgets.QWidget):
         glyph_map: bytes | None,
         is_legacy: bool = False,
         legacy_str_files: dict[str, bytes] | None = None,
+        is_midnight: bool = False,
     ) -> None:
         self._s_entries = s_entries
         self._is_legacy = is_legacy
+        self._is_midnight = is_midnight
         self._legacy_str_files = legacy_str_files if legacy_str_files is not None else {}
         self._cur_str_name = ""
         self._fonts = fonts
         self._glyph_map = glyph_map
+        self._model.set_preview_decoder(
+            (lambda b: decode_midnight_string_text(b)) if is_midnight else bytes_to_editable
+        )
 
         self.lang_combo.blockSignals(True)
         self.lang_combo.clear()
-        if is_legacy:
+        if is_midnight:
+            self.lang_combo.addItem("strings.str (UTF-16LE)", "/strings.str")
+        elif is_legacy:
             for fname in sorted(self._legacy_str_files.keys()):
                 self.lang_combo.addItem(fname, fname)
         else:
@@ -312,7 +331,11 @@ class StringsEditorTab(QtWidgets.QWidget):
 
         self.font_combo.blockSignals(True)
         self.font_combo.clear()
-        if is_legacy:
+        if is_midnight:
+            for fid in sorted(fonts.keys()):
+                sp = fonts[fid]
+                self.font_combo.addItem(getattr(sp, "name", f"PC bitmap font {fid}"), fid)
+        elif is_legacy:
             self.font_combo.addItem("font1.bsprite (Small)", 1)
             self.font_combo.addItem("font5.bsprite (Large)", 2)
             self.font_combo.addItem("font_i.bsprite (HUD)", 0)
@@ -340,7 +363,12 @@ class StringsEditorTab(QtWidgets.QWidget):
             self._show_row(-1)
             return
 
-        if self._is_legacy:
+        if self._is_midnight:
+            self._cur_str_name = str(self.lang_combo.itemData(combo_idx))
+            self._cur_lang = combo_idx
+            raw = self._legacy_str_files.get(self._cur_str_name, b"")
+            self._strings = parse_midnight_strings(raw)
+        elif self._is_legacy:
             self._cur_str_name = str(self.lang_combo.itemData(combo_idx))
             self._cur_lang = combo_idx
             raw = self._legacy_str_files.get(self._cur_str_name, b"")
@@ -390,7 +418,8 @@ class StringsEditorTab(QtWidgets.QWidget):
 
         raw = self._strings[real_idx]
         self.lbl_entry.setText(f"Entry #{real_idx:03d} ({len(raw)} bytes)")
-        self.text_edit.setPlainText(bytes_to_editable(raw))
+        text = decode_midnight_string_text(raw) if self._is_midnight else bytes_to_editable(raw)
+        self.text_edit.setPlainText(text)
         self._updating_editor = False
         self._refresh_preview()
 
@@ -401,13 +430,16 @@ class StringsEditorTab(QtWidgets.QWidget):
         if not (0 <= real_idx < len(self._strings)):
             return
 
-        raw = editable_to_bytes(self.text_edit.toPlainText())
+        text = self.text_edit.toPlainText()
+        raw = encode_midnight_string_text(text) if self._is_midnight else editable_to_bytes(text)
         self._strings[real_idx] = raw
         self.lbl_entry.setText(f"Entry #{real_idx:03d} ({len(raw)} bytes)")
         self._model.notify_string_updated(self._cur_view_row, real_idx)
 
         try:
-            if self._is_legacy:
+            if self._is_midnight:
+                self._legacy_str_files[self._cur_str_name] = build_midnight_strings(self._strings)
+            elif self._is_legacy:
                 if self._cur_str_name.lower().endswith(".bin"):
                     self._legacy_str_files[self._cur_str_name] = build_motol6_text_bin(self._strings)
                 else:
@@ -463,7 +495,10 @@ class StringsEditorTab(QtWidgets.QWidget):
         )
         if not out_path:
             return
-        payload = [bytes_to_editable(b) for b in self._strings]
+        if self._is_midnight:
+            payload = [decode_midnight_string_text(b) for b in self._strings]
+        else:
+            payload = [bytes_to_editable(b) for b in self._strings]
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
         self.status_message.emit(f"Exported {len(payload)} strings to '{out_path}'.")
@@ -481,13 +516,17 @@ class StringsEditorTab(QtWidgets.QWidget):
                 items = json.load(f)
             if not isinstance(items, list):
                 raise ValueError("JSON must be an array of strings.")
-            new_list = [editable_to_bytes(str(s)) for s in items]
-            if self._is_legacy:
+            if self._is_midnight:
+                new_list = [encode_midnight_string_text(str(s)) for s in items]
+                self._legacy_str_files[self._cur_str_name] = build_midnight_strings(new_list)
+            else:
+                new_list = [editable_to_bytes(str(s)) for s in items]
+            if self._is_legacy and not self._is_midnight:
                 if self._cur_str_name.lower().endswith(".bin"):
                     self._legacy_str_files[self._cur_str_name] = build_motol6_text_bin(new_list)
                 else:
                     self._legacy_str_files[self._cur_str_name] = build_str_file(new_list)
-            else:
+            elif not self._is_midnight:
                 text_blob, off_blob = build_string_table(new_list)
                 self._s_entries[self._cur_lang * 2] = text_blob
                 while len(self._s_entries) <= self._cur_lang * 2 + 1:
