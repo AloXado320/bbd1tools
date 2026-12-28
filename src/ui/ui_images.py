@@ -25,8 +25,18 @@ def bbm_to_qimage(blob: bytes) -> QtGui.QImage:
     return img.copy().rgbSwapped()
 
 
-def qimage_to_bbm(img: QtGui.QImage, bpp: int = 32, flag: int = 0) -> bytes:
-    """Encode a QImage as a Midnight Challenge BBM image (BGR / BGRA)."""
+def qimage_to_bbm(
+    img: QtGui.QImage,
+    bpp: int = 32,
+    flag: int = 0,
+    magenta_transparency: bool = False,
+) -> bytes:
+    """Encode a QImage as a Midnight Challenge BBM image (BGR / BGRA).
+
+    For 24-bit BBM images the game uses #FF00FF as a transparency colour key.
+    When ``magenta_transparency`` is enabled, transparent PNG pixels are
+    written as that magenta key colour.
+    """
     w, h = img.width(), img.height()
     if bpp == 32:
         src = img.convertToFormat(QtGui.QImage.Format_ARGB32)
@@ -41,17 +51,101 @@ def qimage_to_bbm(img: QtGui.QImage, bpp: int = 32, flag: int = 0) -> bytes:
                     (argb >> 24) & 0xFF,  # A
                 ))
         return build_bbm(w, h, 32, bytes(out), flag=flag)
-    src = img.convertToFormat(QtGui.QImage.Format_RGB888)
+    src = img.convertToFormat(QtGui.QImage.Format_ARGB32)
     out = bytearray()
     for y in range(h):
         for x in range(w):
             argb = src.pixel(x, y)
-            out.extend((
-                argb & 0xFF,          # B
-                (argb >> 8) & 0xFF,   # G
-                (argb >> 16) & 0xFF,  # R
-            ))
+            alpha = (argb >> 24) & 0xFF
+            if magenta_transparency and alpha < 128:
+                out.extend((255, 0, 255))  # magenta key: B=255, G=0, R=255
+            else:
+                out.extend((
+                    argb & 0xFF,          # B
+                    (argb >> 8) & 0xFF,   # G
+                    (argb >> 16) & 0xFF,  # R
+                ))
     return build_bbm(w, h, 24, bytes(out), flag=flag)
+
+
+class MidnightReplaceDialog(QtWidgets.QDialog):
+    """Options for replacing a Midnight BBM image with a PNG."""
+
+    def __init__(
+        self,
+        original_w: int,
+        original_h: int,
+        original_bpp: int,
+        new_img: QtGui.QImage,
+        parent: QtWidgets.QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._original_w = original_w
+        self._original_h = original_h
+        self._original_bpp = original_bpp
+        self._new_img = new_img
+        self.setWindowTitle("Replace Midnight Image")
+        self.setModal(True)
+        self.setMinimumWidth(360)
+
+        lay = QtWidgets.QVBoxLayout(self)
+
+        info = QtWidgets.QLabel(
+            f"Original: {original_w}x{original_h} px ({original_bpp} bpp)\n"
+            f"New PNG: {new_img.width()}x{new_img.height()} px"
+        )
+        lay.addWidget(info)
+
+        self._resize_group = QtWidgets.QGroupBox("Dimensions")
+        rg_lay = QtWidgets.QVBoxLayout(self._resize_group)
+        self.radio_resize_original = QtWidgets.QRadioButton(
+            f"Resize new image to original size ({original_w}x{original_h})"
+        )
+        self.radio_keep_new = QtWidgets.QRadioButton(
+            f"Keep new image size ({new_img.width()}x{new_img.height()}) and change image dimensions"
+        )
+        mismatch = new_img.width() != original_w or new_img.height() != original_h
+        if mismatch:
+            self.radio_resize_original.setChecked(True)
+        else:
+            self.radio_resize_original.setChecked(True)
+            self.radio_keep_new.setEnabled(False)
+        rg_lay.addWidget(self.radio_resize_original)
+        rg_lay.addWidget(self.radio_keep_new)
+        lay.addWidget(self._resize_group)
+
+        self.chk_magenta = QtWidgets.QCheckBox("Convert PNG transparency to magenta (#FF00FF)")
+        self.chk_magenta.setChecked(original_bpp == 24)
+        if original_bpp == 24:
+            note = QtWidgets.QLabel(
+                "24-bit BBM images have no alpha channel and use #FF00FF as the "
+                "transparent colour key in the game."
+            )
+            note.setWordWrap(True)
+            lay.addWidget(self.chk_magenta)
+            lay.addWidget(note)
+        else:
+            self.chk_magenta.setEnabled(False)
+
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    def get_result(self) -> tuple[QtGui.QImage, bool]:
+        img = self._new_img
+        if self.radio_resize_original.isChecked():
+            if img.width() != self._original_w or img.height() != self._original_h:
+                img = img.scaled(
+                    self._original_w,
+                    self._original_h,
+                    QtCore.Qt.IgnoreAspectRatio,
+                    QtCore.Qt.SmoothTransformation,
+                )
+        convert_magenta = self._original_bpp == 24 and self.chk_magenta.isChecked()
+        return img, convert_magenta
 BG_RE = re.compile(r"^bg0(\d+)$", re.IGNORECASE)
 PORTRAIT_RE = re.compile(r"^h(\d+)$", re.IGNORECASE)
 
@@ -338,18 +432,19 @@ class RootImagesTab(QtWidgets.QWidget):
                 idx = self._midnight_indices[row]
                 old_blob = self._midnight_payloads[idx]
                 old_info = parse_bbm(old_blob)
-                if new_img.width() != old_info.width or new_img.height() != old_info.height:
-                    reply = QtWidgets.QMessageBox.question(
-                        self,
-                        "Dimension Mismatch",
-                        f"Original image is {old_info.width}x{old_info.height} px, "
-                        f"but the new PNG is {new_img.width()}x{new_img.height()} px.\n\n"
-                        "Replace anyway?",
-                        QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-                    )
-                    if reply != QtWidgets.QMessageBox.Yes:
-                        return
-                new_blob = qimage_to_bbm(new_img, bpp=old_info.bpp, flag=old_info.flag)
+                dlg = MidnightReplaceDialog(
+                    old_info.width, old_info.height, old_info.bpp, new_img, self
+                )
+                accepted = dlg.exec_() if hasattr(dlg, "exec_") else dlg.exec()
+                if not accepted:
+                    return
+                new_img, convert_magenta = dlg.get_result()
+                new_blob = qimage_to_bbm(
+                    new_img,
+                    bpp=old_info.bpp,
+                    flag=old_info.flag,
+                    magenta_transparency=convert_magenta,
+                )
                 self._midnight_payloads[idx] = new_blob
                 self._populate_table()
                 self.table.selectRow(row)
